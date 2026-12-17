@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>工勘 · 局域网收发终端</title>
+  <style>
+    :root {
+      --bg: #F7F8FA;
+      --card: #FFFFFF;
+      --ink: #18181B;
+      --muted: #71717A;
+      --line: #E4E4E7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 40px;
+    }
+    .wrap { width: 100%; max-width: 780px; display: flex; flex-direction: column; gap: 16px; }
+    .header {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .addr-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #F4F4F5;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .addr-pill:hover { background: #E4E4E7; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #10B981; }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .dropzone {
+      border: 1.5px dashed #D4D4D8;
+      border-radius: 12px;
+      padding: 22px 16px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .dropzone.dragover { border-color: var(--ink); background: #F4F4F5; color: var(--ink); }
+    .text-row { display: flex; gap: 8px; }
+    .text-input {
+      flex: 1;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+      outline: none;
+    }
+    .text-input:focus { border-color: var(--ink); }
+    .btn {
+      background: var(--ink);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 0 18px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #27272A; }
+    .btn-ghost {
+      background: #F4F4F5;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn-ghost:hover { background: #E4E4E7; }
+    .list { display: flex; flex-direction: column; gap: 10px; }
+    .item {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #FAFAFA;
+    }
+    .item-main { min-width: 0; flex: 1; }
+    .item-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .item-title { font-size: 13px; font-weight: 600; word-break: break-all; }
+    .item-text { font-size: 13px; white-space: pre-wrap; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .actions { display: flex; gap: 6px; shrink: 0; }
+    .empty { text-align: center; padding: 36px 0; font-size: 13px; color: var(--muted); }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ink);
+      color: #fff;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="header">
+      <div>
+        <div class="title" id="device-name">工勘 · 局域网收发终端</div>
+        <div class="sub">手机端在同一 Wi-Fi 下扫描或输入右侧地址即可双向收发文件与字段</div>
+      </div>
+      <button class="addr-pill" id="btn-copy-addr" title="点击复制局域网地址">
+        <span class="dot"></span>
+        <span id="lan-addr">加载中...</span>
+      </button>
+    </header>
+
+    <section class="panel">
+      <div class="dropzone" id="dropzone">
+        拖拽文件到此处，或点击选择电脑本地文件发送给手机
+        <input id="file-input" type="file" multiple style="display:none" />
+      </div>
+      <div class="text-row">
+        <input id="text-input" class="text-input" type="text" placeholder="输入 IP、端口、账号密码或配置命令，回车发送..." />
+        <button id="btn-send-text" class="btn">发送文本</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:14px;">收发记录</strong>
+        <button id="btn-refresh" class="btn-ghost">刷新</button>
+      </div>
+      <div id="item-list" class="list">
+        <div class="empty">暂无收发记录</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentLanUrl = '';
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2000);
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function copyString(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          showToast('已复制');
+          return;
+        }
+      } catch (_) {}
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('已复制');
+    }
+
+    async function loadInfo() {
+      const res = await fetch('/api/info');
+      const info = await res.json();
+      document.getElementById('device-name').textContent = info.deviceName + ' · 局域网收发终端';
+      currentLanUrl = 'http://' + info.ip + ':' + info.port;
+      document.getElementById('lan-addr').textContent = currentLanUrl;
+    }
+
+    async function loadItems() {
+      const res = await fetch('/api/items');
+      const data = await res.json();
+      const list = document.getElementById('item-list');
+      const items = data.items || [];
+      if (items.length === 0) {
+        list.innerHTML = '<div class="empty">暂无收发记录</div>';
+        return;
+      }
+      list.innerHTML = items.map(it => {
+        const meta = [it.sender, it.project, it.version, it.sizeText, it.createdAt].filter(Boolean).join(' · ');
+        if (it.kind === 'file') {
+          return `
+            <div class="item">
+              <div class="item-main">
+                <div class="item-meta">${escapeHtml(meta)}</div>
+                <div class="item-title">${escapeHtml(it.fileName)}</div>
+              </div>
+              <div class="actions">
+                <a class="btn-ghost" href="/api/download/${encodeURIComponent(it.id)}">下载</a>
+                <button class="btn-ghost" data-del="${escapeHtml(it.id)}">删除</button>
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="item">
+            <div class="item-main">
+              <div class="item-meta">${escapeHtml(meta)}</div>
+              <div class="item-text">${escapeHtml(it.text)}</div>
+            </div>
+            <div class="actions">
+              <button class="btn-ghost" data-copy="${encodeURIComponent(it.text)}">复制</button>
+              <button class="btn-ghost" data-del="${escapeHtml(it.id)}">删除</button>
+            </div>
+          </div>`;
+      }).join('');
+
+      list.querySelectorAll('[data-copy]').forEach(btn => {
+        btn.addEventListener('click', () => copyString(decodeURIComponent(btn.dataset.copy)));
+      });
+      list.querySelectorAll('[data-del]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await fetch('/api/items/' + encodeURIComponent(btn.dataset.del), { method: 'DELETE' });
+          loadItems();
+        });
+      });
+    }
+
+    async function sendText() {
+      const inp = document.getElementById('text-input');
+      const text = inp.value.trim();
+      if (!text) return;
+      const res = await fetch('/api/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender: 'Windows 终端', text })
+      });
+      if (res.ok) {
+        inp.value = '';
+        loadItems();
+        showToast('已发送');
+      }
+    }
+
+    async function uploadFiles(files) {
+      for (const file of files) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('sender', 'Windows 终端');
+        const res = await fetch('/api/upload', { method: 'POST', body: fd });
+        if (res.ok) {
+          showToast('已上传：' + file.name);
+        } else {
+          showToast('上传失败：' + file.name);
+        }
+      }
+      loadItems();
+    }
+
+    document.getElementById('btn-copy-addr').addEventListener('click', () => {
+      if (currentLanUrl) copyString(currentLanUrl);
+    });
+    document.getElementById('btn-send-text').addEventListener('click', sendText);
+    document.getElementById('text-input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') sendText();
+    });
+    document.getElementById('btn-refresh').addEventListener('click', loadItems);
+
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('file-input');
+    dropzone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', e => {
+      if (e.target.files && e.target.files.length) uploadFiles(e.target.files);
+      fileInput.value = '';
+    });
+    dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+    });
+
+    function connectSSE() {
+      try {
+        const es = new EventSource('/api/events');
+        es.onmessage = () => loadItems();
+        es.onerror = () => {
+          es.close();
+          setTimeout(connectSSE, 3000);
+        };
+      } catch (_) {}
+    }
+
+    loadInfo();
+    loadItems();
+    connectSSE();
+  </script>
+</body>
+</html>

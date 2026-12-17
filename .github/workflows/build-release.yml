@@ -1,0 +1,117 @@
+name: Build FieldKit Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build-windows-go:
+    name: Windows LAN Hub (.exe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run Go Unit & HTTP Integration Tests
+        working-directory: windows_lan_hub
+        run: go test -v ./...
+
+      - name: Cross-Compile Windows Single-File EXE
+        working-directory: windows_lan_hub
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags="-s -w" -o FieldKit-LAN-Hub-windows-amd64.exe .
+
+      - name: Upload Windows EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-windows-exe
+          path: windows_lan_hub/FieldKit-LAN-Hub-windows-amd64.exe
+
+  build-android-flutter:
+    name: Android App (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+
+      - name: Initialize Android Platform Scaffold & Preserve Manifest
+        working-directory: mobile_flutter
+        run: |
+          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          flutter create . --platforms=android --org com.fieldkit.toolbox
+          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+
+      - name: Fetch Dependencies & Run Flutter Tests
+        working-directory: mobile_flutter
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build Android Release APK
+        working-directory: mobile_flutter
+        run: flutter build apk --release
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-android-apk
+          path: mobile_flutter/build/app/outputs/flutter-apk/app-release.apk
+
+  build-ios-flutter:
+    name: iOS App (unsigned .ipa)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+
+      - name: Initialize iOS Platform Scaffold & Preserve Info.plist
+        working-directory: mobile_flutter
+        run: |
+          cp ios/Runner/Info.plist /tmp/Info.plist
+          flutter create . --platforms=ios --org com.fieldkit.toolbox
+          cp /tmp/Info.plist ios/Runner/Info.plist
+
+      - name: Fetch Dependencies & Run Flutter Tests
+        working-directory: mobile_flutter
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build iOS App (No Codesign)
+        working-directory: mobile_flutter
+        run: |
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r FieldKit-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-ios-unsigned-ipa
+          path: mobile_flutter/build/ios/ipa/FieldKit-iOS-unsigned.ipa
