@@ -58,8 +58,9 @@ jobs:
         working-directory: mobile_flutter
         run: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
-          flutter create . --platforms=android --org com.fieldkit.toolbox
+          flutter create . --platforms=android --org com.fieldkit.toolbox --project-name fieldkit_toolbox
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          rm -f test/widget_test.dart
 
       - name: Fetch Dependencies & Run Flutter Tests
         working-directory: mobile_flutter
@@ -79,7 +80,7 @@ jobs:
 
   build-ios-flutter:
     name: iOS App (unsigned .ipa)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -93,8 +94,9 @@ jobs:
         working-directory: mobile_flutter
         run: |
           cp ios/Runner/Info.plist /tmp/Info.plist
-          flutter create . --platforms=ios --org com.fieldkit.toolbox
+          flutter create . --platforms=ios --org com.fieldkit.toolbox --project-name fieldkit_toolbox
           cp /tmp/Info.plist ios/Runner/Info.plist
+          rm -f test/widget_test.dart
 
       - name: Fetch Dependencies & Run Flutter Tests
         working-directory: mobile_flutter
