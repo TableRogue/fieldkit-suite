@@ -1,36 +1,101 @@
 import 'dart:convert';
 
-class TagTemplate {
+class TagLevel {
   String name;
-  List<String> levels;
-  List<String> l1;
-  Map<String, List<String>> l2ByL1;
-  List<String> l3;
-  List<String> l4;
+  List<String> options;
+  bool linkedToParent;
+  Map<String, List<String>> optionsByParent;
 
-  TagTemplate({
+  TagLevel({
     required this.name,
-    required this.levels,
-    required this.l1,
-    required this.l2ByL1,
-    required this.l3,
-    required this.l4,
-  });
+    List<String>? options,
+    this.linkedToParent = false,
+    Map<String, List<String>>? optionsByParent,
+  })  : options = options ?? [],
+        optionsByParent = optionsByParent ?? {};
 
-  List<String> getL2Options(String selectedL1) {
-    if (selectedL1.isEmpty) return const [];
-    return l2ByL1[selectedL1] ?? const [];
+  List<String> getOptions(String parentValue) {
+    if (!linkedToParent) return options;
+    if (parentValue.isEmpty) return const [];
+    return optionsByParent[parentValue] ?? const [];
   }
 
-  TagTemplate deepCopy() => TagTemplate.fromJson(toJson());
+  TagLevel deepCopy() => TagLevel(
+        name: name,
+        options: List<String>.from(options),
+        linkedToParent: linkedToParent,
+        optionsByParent: optionsByParent.map((k, v) => MapEntry(k, List<String>.from(v))),
+      );
 
   Map<String, dynamic> toJson() => {
         'name': name,
-        'levels': levels,
-        'l1': l1,
-        'l2ByL1': l2ByL1,
-        'l3': l3,
-        'l4': l4,
+        'options': options,
+        'linkedToParent': linkedToParent,
+        if (linkedToParent || optionsByParent.isNotEmpty) 'optionsByParent': optionsByParent,
+      };
+
+  factory TagLevel.fromJson(Map<String, dynamic> json, {String fallbackName = '标签'}) {
+    final name = (json['name']?.toString().trim().isNotEmpty ?? false)
+        ? json['name'].toString().trim()
+        : fallbackName;
+    final opts = (json['options'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        [];
+    final linked = json['linkedToParent'] == true;
+    final Map<String, List<String>> byParent = {};
+    if (json['optionsByParent'] is Map) {
+      final raw = Map<String, dynamic>.from(json['optionsByParent'] as Map);
+      for (final entry in raw.entries) {
+        final list = (entry.value as List?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            [];
+        byParent[entry.key] = list;
+      }
+    }
+    return TagLevel(
+      name: name,
+      options: opts,
+      linkedToParent: linked,
+      optionsByParent: byParent,
+    );
+  }
+}
+
+class TagTemplate {
+  String name;
+  List<TagLevel> levelItems;
+
+  TagTemplate({
+    required this.name,
+    required List<TagLevel> levels,
+  }) : levelItems = levels.isNotEmpty ? levels : [TagLevel(name: '标签')];
+
+  int get levelCount => levelItems.length;
+
+  List<String> get levelNames => levelItems.map((e) => e.name).toList();
+
+  List<String> getOptionsForLevel(int levelIndex, List<String> selectedTags) {
+    if (levelIndex < 0 || levelIndex >= levelItems.length) return const [];
+    final level = levelItems[levelIndex];
+    if (!level.linkedToParent || levelIndex == 0) {
+      return level.options;
+    }
+    final parentVal = (levelIndex - 1 < selectedTags.length) ? selectedTags[levelIndex - 1] : '';
+    return level.getOptions(parentVal);
+  }
+
+  TagTemplate deepCopy() => TagTemplate(
+        name: name,
+        levels: levelItems.map((e) => e.deepCopy()).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'levels': levelItems.map((e) => e.toJson()).toList(),
       };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -46,14 +111,41 @@ class TagTemplate {
       throw const FormatException('无效的标签模板 JSON');
     }
 
+    final tplName = (json['name']?.toString().trim().isNotEmpty ?? false)
+        ? json['name'].toString().trim()
+        : '自定义模板';
+
+    // New flexible N-level schema: `levels` is a list of TagLevel maps
+    final rawLevels = json['levels'];
+    if (rawLevels is List && rawLevels.isNotEmpty && rawLevels.first is Map) {
+      final parsedLevels = <TagLevel>[];
+      for (int i = 0; i < rawLevels.length; i++) {
+        if (rawLevels[i] is Map) {
+          parsedLevels.add(
+            TagLevel.fromJson(
+              Map<String, dynamic>.from(rawLevels[i] as Map),
+              fallbackName: '${i + 1}级',
+            ),
+          );
+        }
+      }
+      if (parsedLevels.isEmpty) {
+        parsedLevels.add(TagLevel(name: '区域'));
+      }
+      // Level 0 cannot be parent-linked
+      parsedLevels.first.linkedToParent = false;
+      return TagTemplate(name: tplName, levels: parsedLevels);
+    }
+
+    // Legacy 4-level JSON compatibility (`levels: [String...]`, `l1`, `l2ByL1`, `l3`, `l4`)
+    final legacyNames = (rawLevels is List)
+        ? rawLevels.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : <String>[];
+    String nameAt(int i, String fallback) => i < legacyNames.length ? legacyNames[i] : fallback;
+
     final rawL1 = (json['l1'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
     final rawL3 = (json['l3'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
     final rawL4 = (json['l4'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
-
-    final rawLevels = (json['levels'] as List?)?.map((e) => e.toString().trim()).toList();
-    final levels = (rawLevels != null && rawLevels.length == 4 && rawLevels.every((e) => e.isNotEmpty))
-        ? rawLevels
-        : ['区域', '点位', '设备', '状态'];
 
     final Map<String, List<String>> l2Map = {};
     final srcL2 = json['l2ByL1'] is Map ? Map<String, dynamic>.from(json['l2ByL1'] as Map) : <String, dynamic>{};
@@ -61,14 +153,20 @@ class TagTemplate {
       final arr = (srcL2[k] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
       l2Map[k] = arr;
     }
+    final hasLinkedL2 = l2Map.values.any((list) => list.isNotEmpty);
 
     return TagTemplate(
-      name: (json['name']?.toString().trim().isNotEmpty ?? false) ? json['name'].toString().trim() : '自定义模板',
-      levels: levels,
-      l1: rawL1,
-      l2ByL1: l2Map,
-      l3: rawL3,
-      l4: rawL4,
+      name: tplName,
+      levels: [
+        TagLevel(name: nameAt(0, '区域'), options: rawL1),
+        TagLevel(
+          name: nameAt(1, '点位'),
+          linkedToParent: hasLinkedL2,
+          optionsByParent: hasLinkedL2 ? l2Map : {},
+        ),
+        TagLevel(name: nameAt(2, '设备'), options: rawL3),
+        TagLevel(name: nameAt(3, '状态'), options: rawL4),
+      ],
     );
   }
 }

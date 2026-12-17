@@ -11,16 +11,17 @@ class AppState extends ChangeNotifier {
   List<String> projects = ['默认项目'];
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
 
-  // Tool 1: Photo Archiving & Tag Templates (clean initial state without sample data)
+  // Tool 1: Photo Archiving & Dynamic N-Level Tag Templates
   String? activeTemplateKey = 'default';
   Map<String, TagTemplate> tagTemplates = {
     'default': TagTemplate(
       name: '默认模板',
-      levels: ['区域', '点位', '设备', '状态'],
-      l1: [],
-      l2ByL1: {},
-      l3: [],
-      l4: [],
+      levels: [
+        TagLevel(name: '区域'),
+        TagLevel(name: '点位'),
+        TagLevel(name: '设备'),
+        TagLevel(name: '状态'),
+      ],
     ),
   };
 
@@ -29,7 +30,7 @@ class AppState extends ChangeNotifier {
   List<String> selectedTags = ['', '', '', ''];
   bool watermarkEnabled = true;
   bool gridEnabled = false;
-  String cameraAspectRatio = '4:3'; // '4:3' | '16:9' | '1:1' | 'full'
+  String cameraAspectRatio = 'full'; // 'full' | '4:3' | '16:9' | '1:1'
   List<PhotoItem> photos = [];
 
   // Tool 2: Notes
@@ -56,41 +57,26 @@ class AppState extends ChangeNotifier {
   void _syncSelectedTagsWithCurrentTemplate({bool autoPickFirst = false}) {
     final tpl = currentTags;
     if (tpl == null) {
-      selectedTags = ['', '', '', ''];
+      selectedTags = [];
       return;
     }
-    if (selectedTags.length != 4) {
-      selectedTags = ['', '', '', ''];
-    }
 
-    if (selectedTags[0].isNotEmpty && !tpl.l1.contains(selectedTags[0])) {
-      selectedTags[0] = '';
-    }
-    if (autoPickFirst && selectedTags[0].isEmpty && tpl.l1.isNotEmpty) {
-      selectedTags[0] = tpl.l1.first;
-    }
+    final count = tpl.levelCount;
+    final next = List<String>.generate(
+      count,
+      (i) => i < selectedTags.length ? selectedTags[i] : '',
+    );
 
-    final validL2 = tpl.getL2Options(selectedTags[0]);
-    if (selectedTags[1].isNotEmpty && !validL2.contains(selectedTags[1])) {
-      selectedTags[1] = '';
+    for (int i = 0; i < count; i++) {
+      final validOpts = tpl.getOptionsForLevel(i, next);
+      if (next[i].isNotEmpty && !validOpts.contains(next[i])) {
+        next[i] = '';
+      }
+      if (autoPickFirst && next[i].isEmpty && validOpts.isNotEmpty) {
+        next[i] = validOpts.first;
+      }
     }
-    if (autoPickFirst && selectedTags[1].isEmpty && validL2.isNotEmpty) {
-      selectedTags[1] = validL2.first;
-    }
-
-    if (selectedTags[2].isNotEmpty && !tpl.l3.contains(selectedTags[2])) {
-      selectedTags[2] = '';
-    }
-    if (autoPickFirst && selectedTags[2].isEmpty && tpl.l3.isNotEmpty) {
-      selectedTags[2] = tpl.l3.first;
-    }
-
-    if (selectedTags[3].isNotEmpty && !tpl.l4.contains(selectedTags[3])) {
-      selectedTags[3] = '';
-    }
-    if (autoPickFirst && selectedTags[3].isEmpty && tpl.l4.isNotEmpty) {
-      selectedTags[3] = tpl.l4.first;
-    }
+    selectedTags = next;
   }
 
   Future<void> load() async {
@@ -138,8 +124,7 @@ class AppState extends ChangeNotifier {
       }
 
       if (data['selectedTags'] is List) {
-        final list = (data['selectedTags'] as List).map((e) => e.toString()).toList();
-        if (list.length == 4) selectedTags = list;
+        selectedTags = (data['selectedTags'] as List).map((e) => e.toString()).toList();
       }
       _syncSelectedTagsWithCurrentTemplate();
 
@@ -147,7 +132,7 @@ class AppState extends ChangeNotifier {
       if (data['gridEnabled'] is bool) gridEnabled = data['gridEnabled'] as bool;
       if (data['cameraAspectRatio'] is String) {
         final r = data['cameraAspectRatio'] as String;
-        if (const ['4:3', '16:9', '1:1', 'full'].contains(r)) {
+        if (const ['full', '4:3', '16:9', '1:1'].contains(r)) {
           cameraAspectRatio = r;
         }
       }
@@ -264,7 +249,7 @@ class AppState extends ChangeNotifier {
 
   // --- Camera Display Settings ---
   void setCameraAspectRatio(String ratio) {
-    if (!const ['4:3', '16:9', '1:1', 'full'].contains(ratio)) return;
+    if (!const ['full', '4:3', '16:9', '1:1'].contains(ratio)) return;
     cameraAspectRatio = ratio;
     notifyListeners();
     save();
@@ -282,23 +267,28 @@ class AppState extends ChangeNotifier {
     save();
   }
 
-  // --- Photo & Tag Actions ---
+  // --- Dynamic N-Level Tag & Template Actions ---
   void selectTag(int level, String value) {
     final tpl = currentTags;
-    if (tpl == null || level < 0 || level > 3) return;
+    if (tpl == null || level < 0 || level >= tpl.levelCount) return;
+    _syncSelectedTagsWithCurrentTemplate();
+
     if (selectedTags[level] == value) {
-      // Allow deselecting active tag
       selectedTags[level] = '';
-      if (level == 0) selectedTags[1] = '';
     } else {
       selectedTags[level] = value;
-      if (level == 0) {
-        final validL2 = tpl.getL2Options(value);
-        if (!validL2.contains(selectedTags[1])) {
-          selectedTags[1] = validL2.isNotEmpty ? validL2.first : '';
+    }
+
+    // Cascade-update any subsequent parent-linked levels
+    for (int i = level + 1; i < tpl.levelCount; i++) {
+      if (tpl.levelItems[i].linkedToParent) {
+        final valid = tpl.getOptionsForLevel(i, selectedTags);
+        if (!valid.contains(selectedTags[i])) {
+          selectedTags[i] = valid.isNotEmpty ? valid.first : '';
         }
       }
     }
+
     notifyListeners();
     save();
   }
@@ -306,31 +296,33 @@ class AppState extends ChangeNotifier {
   bool addTagValue(int level, String value) {
     final tpl = currentTags;
     final v = value.trim();
-    if (tpl == null || v.isEmpty || level < 0 || level > 3) return false;
+    if (tpl == null || v.isEmpty || level < 0 || level >= tpl.levelCount) return false;
+    _syncSelectedTagsWithCurrentTemplate();
 
-    if (level == 0) {
-      if (!tpl.l1.contains(v)) {
-        tpl.l1.add(v);
-        tpl.l2ByL1.putIfAbsent(v, () => []);
+    final item = tpl.levelItems[level];
+    if (item.linkedToParent && level > 0) {
+      final parentVal = selectedTags[level - 1];
+      if (parentVal.isEmpty) return false;
+      item.optionsByParent.putIfAbsent(parentVal, () => []);
+      if (!item.optionsByParent[parentVal]!.contains(v)) {
+        item.optionsByParent[parentVal]!.add(v);
       }
-      selectedTags[0] = v;
-      final validL2 = tpl.getL2Options(v);
-      if (!validL2.contains(selectedTags[1])) {
-        selectedTags[1] = validL2.isNotEmpty ? validL2.first : '';
-      }
-    } else if (level == 1) {
-      final parent = selectedTags[0];
-      if (parent.isEmpty) return false;
-      tpl.l2ByL1.putIfAbsent(parent, () => []);
-      if (!tpl.l2ByL1[parent]!.contains(v)) tpl.l2ByL1[parent]!.add(v);
-      selectedTags[1] = v;
-    } else if (level == 2) {
-      if (!tpl.l3.contains(v)) tpl.l3.add(v);
-      selectedTags[2] = v;
     } else {
-      if (!tpl.l4.contains(v)) tpl.l4.add(v);
-      selectedTags[3] = v;
+      if (!item.options.contains(v)) {
+        item.options.add(v);
+      }
     }
+    selectedTags[level] = v;
+
+    for (int i = level + 1; i < tpl.levelCount; i++) {
+      if (tpl.levelItems[i].linkedToParent) {
+        final valid = tpl.getOptionsForLevel(i, selectedTags);
+        if (!valid.contains(selectedTags[i])) {
+          selectedTags[i] = valid.isNotEmpty ? valid.first : '';
+        }
+      }
+    }
+
     notifyListeners();
     save();
     return true;
@@ -338,60 +330,112 @@ class AppState extends ChangeNotifier {
 
   void deleteTagValue(int level, String value) {
     final tpl = currentTags;
-    if (tpl == null || level < 0 || level > 3) return;
+    if (tpl == null || level < 0 || level >= tpl.levelCount) return;
+    _syncSelectedTagsWithCurrentTemplate();
 
-    if (level == 0) {
-      tpl.l1.remove(value);
-      tpl.l2ByL1.remove(value);
-      if (selectedTags[0] == value) {
-        selectedTags[0] = tpl.l1.isNotEmpty ? tpl.l1.first : '';
-        final validL2 = tpl.getL2Options(selectedTags[0]);
-        selectedTags[1] = validL2.isNotEmpty ? validL2.first : '';
-      }
-    } else if (level == 1) {
-      final parent = selectedTags[0];
-      if (parent.isNotEmpty) {
-        tpl.l2ByL1[parent]?.remove(value);
-        if (selectedTags[1] == value) {
-          final validL2 = tpl.getL2Options(parent);
-          selectedTags[1] = validL2.isNotEmpty ? validL2.first : '';
-        }
-      }
-    } else if (level == 2) {
-      tpl.l3.remove(value);
-      if (selectedTags[2] == value) {
-        selectedTags[2] = tpl.l3.isNotEmpty ? tpl.l3.first : '';
+    final item = tpl.levelItems[level];
+    if (item.linkedToParent && level > 0) {
+      final parentVal = selectedTags[level - 1];
+      if (parentVal.isNotEmpty) {
+        item.optionsByParent[parentVal]?.remove(value);
       }
     } else {
-      tpl.l4.remove(value);
-      if (selectedTags[3] == value) {
-        selectedTags[3] = tpl.l4.isNotEmpty ? tpl.l4.first : '';
-      }
+      item.options.remove(value);
     }
+
+    // If next level is parent-linked, clean up orphaned child mapping
+    if (level + 1 < tpl.levelCount && tpl.levelItems[level + 1].linkedToParent) {
+      tpl.levelItems[level + 1].optionsByParent.remove(value);
+    }
+
+    if (selectedTags[level] == value) {
+      final remaining = tpl.getOptionsForLevel(level, selectedTags);
+      selectedTags[level] = remaining.isNotEmpty ? remaining.first : '';
+    }
+    _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
   }
 
-  void createTagTemplate({required String name, List<String>? levels}) {
+  bool addTemplateLevel(String levelName, {bool linkedToParent = false}) {
+    final tpl = currentTags;
+    final clean = levelName.trim();
+    if (tpl == null || clean.isEmpty) return false;
+    tpl.levelItems.add(
+      TagLevel(
+        name: clean,
+        linkedToParent: linkedToParent && tpl.levelItems.isNotEmpty,
+      ),
+    );
+    selectedTags.add('');
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  bool renameTemplateLevel(int levelIndex, String newName) {
+    final tpl = currentTags;
+    final clean = newName.trim();
+    if (tpl == null || clean.isEmpty || levelIndex < 0 || levelIndex >= tpl.levelCount) return false;
+    tpl.levelItems[levelIndex].name = clean;
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void toggleTemplateLevelLink(int levelIndex, bool linked) {
+    final tpl = currentTags;
+    if (tpl == null || levelIndex <= 0 || levelIndex >= tpl.levelCount) return;
+    final item = tpl.levelItems[levelIndex];
+    if (item.linkedToParent == linked) return;
+    item.linkedToParent = linked;
+    if (!linked && item.options.isEmpty && item.optionsByParent.isNotEmpty) {
+      // Preserve existing tags when switching from linked to independent
+      final merged = <String>[];
+      for (final list in item.optionsByParent.values) {
+        for (final t in list) {
+          if (!merged.contains(t)) merged.add(t);
+        }
+      }
+      item.options = merged;
+    } else if (linked && item.optionsByParent.isEmpty && item.options.isNotEmpty) {
+      final parentVal = selectedTags.length > levelIndex - 1 ? selectedTags[levelIndex - 1] : '';
+      if (parentVal.isNotEmpty) {
+        item.optionsByParent[parentVal] = List<String>.from(item.options);
+      }
+    }
+    _syncSelectedTagsWithCurrentTemplate();
+    notifyListeners();
+    save();
+  }
+
+  bool deleteTemplateLevel(int levelIndex) {
+    final tpl = currentTags;
+    if (tpl == null || tpl.levelCount <= 1 || levelIndex < 0 || levelIndex >= tpl.levelCount) return false;
+    tpl.levelItems.removeAt(levelIndex);
+    if (levelIndex < selectedTags.length) {
+      selectedTags.removeAt(levelIndex);
+    }
+    if (tpl.levelItems.isNotEmpty) {
+      tpl.levelItems.first.linkedToParent = false;
+    }
+    _syncSelectedTagsWithCurrentTemplate();
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void createTagTemplate({required String name, required List<String> levelNames}) {
     final cleanName = name.trim().isEmpty ? '自定义模板' : name.trim();
-    final cleanLevels = (levels != null && levels.length == 4)
-        ? levels.asMap().entries.map((e) {
-            final t = e.value.trim();
-            const fallback = ['区域', '点位', '设备', '状态'];
-            return t.isEmpty ? fallback[e.key] : t;
-          }).toList()
-        : ['区域', '点位', '设备', '状态'];
+    final validNames = levelNames.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final finalNames = validNames.isNotEmpty ? validNames : ['区域'];
     final key = 'tpl_${DateTime.now().millisecondsSinceEpoch}';
     tagTemplates[key] = TagTemplate(
       name: cleanName,
-      levels: cleanLevels,
-      l1: [],
-      l2ByL1: {},
-      l3: [],
-      l4: [],
+      levels: finalNames.map((n) => TagLevel(name: n)).toList(),
     );
     activeTemplateKey = key;
-    selectedTags = ['', '', '', ''];
+    selectedTags = List<String>.filled(finalNames.length, '');
     notifyListeners();
     save();
   }
@@ -402,11 +446,11 @@ class AppState extends ChangeNotifier {
     if (activeTemplateKey == key) {
       if (tagTemplates.isNotEmpty) {
         activeTemplateKey = tagTemplates.keys.first;
-        selectedTags = ['', '', '', ''];
+        selectedTags = [];
         _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
       } else {
         activeTemplateKey = null;
-        selectedTags = ['', '', '', ''];
+        selectedTags = [];
       }
     }
     notifyListeners();
@@ -416,7 +460,7 @@ class AppState extends ChangeNotifier {
   void switchTagTemplate(String key) {
     if (!tagTemplates.containsKey(key)) return;
     activeTemplateKey = key;
-    selectedTags = ['', '', '', ''];
+    selectedTags = [];
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
     save();
@@ -428,7 +472,7 @@ class AppState extends ChangeNotifier {
     final key = 'custom_${DateTime.now().millisecondsSinceEpoch}';
     tagTemplates[key] = tpl.deepCopy();
     activeTemplateKey = key;
-    selectedTags = ['', '', '', ''];
+    selectedTags = [];
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
     save();
