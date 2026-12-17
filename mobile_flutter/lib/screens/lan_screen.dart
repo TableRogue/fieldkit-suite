@@ -27,16 +27,30 @@ class _LanScreenState extends State<LanScreen> {
 
   void _toast(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
+  LanDevice? _requireDevice() {
+    final dev = widget.appState.activeLanDevice;
+    if (dev == null) {
+      _toast('请先在「设备」页扫描或手动添加 Windows 终端');
+      setState(() => _tab = 1);
+      return null;
+    }
+    return dev;
   }
 
   Future<void> _refreshItems() async {
+    final dev = _requireDevice();
+    if (dev == null) return;
     setState(() => _loading = true);
     try {
-      final list = await _lan.fetchItems(widget.appState.activeLanDevice);
+      final list = await _lan.fetchItems(dev);
       widget.appState.lanItems = list;
       widget.appState.notifyListeners();
-    } catch (e) {
+    } catch (_) {
       _toast('连接终端失败，请确认同一 Wi-Fi 且 Windows 端已启动');
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -46,9 +60,11 @@ class _LanScreenState extends State<LanScreen> {
   Future<void> _sendText() async {
     final text = _textCtrl.text.trim();
     if (text.isEmpty) return;
+    final dev = _requireDevice();
+    if (dev == null) return;
     try {
       final item = await _lan.sendText(
-        widget.appState.activeLanDevice,
+        dev,
         sender: Platform.isIOS ? 'iPhone 现场端' : 'Android 现场端',
         text: text,
       );
@@ -56,18 +72,20 @@ class _LanScreenState extends State<LanScreen> {
       widget.appState.lanItems.insert(0, item);
       widget.appState.notifyListeners();
     } catch (_) {
-      _toast('发送失败：无法连接到 ${widget.appState.activeLanDevice.baseUrl}');
+      _toast('发送失败：无法连接到 ${dev.baseUrl}');
     }
   }
 
   /// Top-right button: Pick local file from phone storage and upload over LAN
   Future<void> _pickAndSendLocalFile() async {
+    final dev = _requireDevice();
+    if (dev == null) return;
     final res = await FilePicker.platform.pickFiles();
     if (res == null || res.files.single.path == null) return;
     final file = File(res.files.single.path!);
     try {
       final item = await _lan.uploadFile(
-        widget.appState.activeLanDevice,
+        dev,
         file: file,
         sender: Platform.isIOS ? 'iPhone 现场端' : 'Android 现场端',
         project: widget.appState.activeProject,
@@ -82,6 +100,8 @@ class _LanScreenState extends State<LanScreen> {
 
   /// Bottom-left button: Pick managed file from File Management (with search)
   Future<void> _openFileManagerPicker() async {
+    final dev = _requireDevice();
+    if (dev == null) return;
     String query = '';
     await showModalBottomSheet<void>(
       context: context,
@@ -97,7 +117,7 @@ class _LanScreenState extends State<LanScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('从文件管理选择发送至「${widget.appState.activeLanDevice.name}」',
+                Text('从文件管理选择发送至「${dev.name}」',
                     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 10),
                 TextField(
@@ -113,7 +133,7 @@ class _LanScreenState extends State<LanScreen> {
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 240),
                   child: filtered.isEmpty
-                      ? const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('未找到匹配文件')))
+                      ? const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('暂无可用文件')))
                       : ListView.separated(
                           shrinkWrap: true,
                           itemCount: filtered.length,
@@ -136,7 +156,7 @@ class _LanScreenState extends State<LanScreen> {
                                 if (head.localPath != null && await File(head.localPath!).exists()) {
                                   try {
                                     final sent = await _lan.uploadFile(
-                                      widget.appState.activeLanDevice,
+                                      dev,
                                       file: File(head.localPath!),
                                       sender: Platform.isIOS ? 'iPhone 现场端' : 'Android 现场端',
                                       project: f.project,
@@ -149,7 +169,7 @@ class _LanScreenState extends State<LanScreen> {
                                     _toast('发送失败：请检查 Windows 终端连接');
                                   }
                                 } else {
-                                  _toast('该示例记录未绑定本地实体文件，请先导入实体文件');
+                                  _toast('该记录未绑定本地实体文件，请先导入文件');
                                 }
                               },
                             );
@@ -176,17 +196,14 @@ class _LanScreenState extends State<LanScreen> {
     setState(() => _loading = true);
     final found = await _lan.discoverDevices();
     for (final dev in found) {
-      if (!widget.appState.lanDevices.any((d) => d.ip == dev.ip && d.port == dev.port)) {
-        widget.appState.lanDevices.insert(0, dev);
-      }
+      widget.appState.addLanDevice(dev, select: widget.appState.lanDevices.isEmpty);
     }
-    widget.appState.notifyListeners();
-    setState(() => _loading = false);
-    _toast(found.isEmpty ? '未扫描到新终端，可手动输入 Windows 端 IP' : '发现 ${found.length} 台局域网终端');
+    if (mounted) setState(() => _loading = false);
+    _toast(found.isEmpty ? '未扫描到终端，可手动输入 Windows 端 IP' : '发现 ${found.length} 台局域网终端');
   }
 
   Future<void> _addManualDevice() async {
-    final ipCtrl = TextEditingController(text: '192.168.1.');
+    final ipCtrl = TextEditingController();
     final portCtrl = TextEditingController(text: '8765');
     final ok = await showDialog<bool>(
       context: context,
@@ -195,7 +212,12 @@ class _LanScreenState extends State<LanScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: ipCtrl, decoration: const InputDecoration(labelText: '局域网 IP')),
+            TextField(
+              controller: ipCtrl,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(labelText: '局域网 IP', hintText: '例如 192.168.1.100'),
+            ),
             TextField(controller: portCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '端口')),
           ],
         ),
@@ -210,9 +232,7 @@ class _LanScreenState extends State<LanScreen> {
       final port = int.tryParse(portCtrl.text.trim()) ?? 8765;
       final probed = await _lan.pingDevice(ip, port: port);
       final dev = probed ?? LanDevice(name: 'Windows 终端 ($ip)', ip: ip, port: port);
-      widget.appState.lanDevices.insert(0, dev);
-      widget.appState.activeLanDeviceIndex = 0;
-      widget.appState.notifyListeners();
+      widget.appState.addLanDevice(dev, select: true);
       _toast(probed != null ? '已连通 ${dev.name}' : '已添加终端地址（请确认 Windows 端已启动）');
     }
   }
@@ -235,7 +255,6 @@ class _LanScreenState extends State<LanScreen> {
             ),
             centerTitle: true,
             actions: [
-              // Top-right: pick local file from device
               IconButton(
                 icon: const Icon(Icons.upload_file_outlined),
                 tooltip: '从本机选择文件',
@@ -264,29 +283,38 @@ class _LanScreenState extends State<LanScreen> {
     );
   }
 
-  Widget _buildTransferTab(LanDevice dev) {
+  Widget _buildTransferTab(LanDevice? dev) {
     final items = widget.appState.lanItems;
     return Column(
       children: [
-        Container(
-          margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFE4E4E7)),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.computer, size: 16),
-              const SizedBox(width: 8),
-              Expanded(child: Text('${dev.name} · ${dev.baseUrl}', style: const TextStyle(fontSize: 12))),
-              IconButton(
-                icon: _loading ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh, size: 18),
-                onPressed: _refreshItems,
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
+        InkWell(
+          onTap: dev == null ? () => setState(() => _tab = 1) : null,
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE4E4E7)),
+            ),
+            child: Row(
+              children: [
+                Icon(dev == null ? Icons.link_off : Icons.computer, size: 16),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    dev == null ? '未添加终端，点击前往「设备」扫描或输入 IP' : '${dev.name} · ${dev.baseUrl}',
+                    style: TextStyle(fontSize: 12, color: dev == null ? const Color(0xFF71717A) : const Color(0xFF18181B)),
+                  ),
+                ),
+                if (dev != null)
+                  IconButton(
+                    icon: _loading ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh, size: 18),
+                    onPressed: _refreshItems,
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -342,7 +370,6 @@ class _LanScreenState extends State<LanScreen> {
                   },
                 ),
         ),
-        // Bottom Composer: bottom-left = File Management picker, center = text input, right = send
         Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
           decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: Color(0xFFE4E4E7)))),
@@ -382,9 +409,9 @@ class _LanScreenState extends State<LanScreen> {
           children: [
             Expanded(
               child: FilledButton.icon(
-                onPressed: _discoverDevices,
+                onPressed: _loading ? null : _discoverDevices,
                 icon: const Icon(Icons.radar, size: 16),
-                label: const Text('扫描局域网终端'),
+                label: Text(_loading ? '正在扫描...' : '扫描局域网终端'),
               ),
             ),
             const SizedBox(width: 10),
@@ -396,27 +423,48 @@ class _LanScreenState extends State<LanScreen> {
           ],
         ),
         const SizedBox(height: 14),
-        for (int i = 0; i < devices.length; i++)
-          Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: i == widget.appState.activeLanDeviceIndex ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+        if (devices.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 48),
+            child: Center(
+              child: Text(
+                '暂无局域网终端，请先启动 Windows 端后点击扫描或手动添加 IP',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: Color(0xFFA1A1AA)),
               ),
             ),
-            child: ListTile(
-              title: Text(devices[i].name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-              subtitle: Text(devices[i].baseUrl, style: const TextStyle(fontSize: 12)),
-              trailing: i == widget.appState.activeLanDeviceIndex ? const Icon(Icons.check_circle, size: 18) : null,
-              onTap: () {
-                widget.appState.activeLanDeviceIndex = i;
-                widget.appState.notifyListeners();
-                setState(() => _tab = 0);
-              },
+          )
+        else
+          for (int i = 0; i < devices.length; i++)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: i == widget.appState.activeLanDeviceIndex ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+                ),
+              ),
+              child: ListTile(
+                title: Text(devices[i].name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: Text(devices[i].baseUrl, style: const TextStyle(fontSize: 12)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (i == widget.appState.activeLanDeviceIndex) const Icon(Icons.check_circle, size: 18),
+                    IconButton(
+                      tooltip: '移除设备',
+                      icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFA1A1AA)),
+                      onPressed: () => widget.appState.deleteLanDevice(i),
+                    ),
+                  ],
+                ),
+                onTap: () {
+                  widget.appState.selectLanDevice(i);
+                  setState(() => _tab = 0);
+                },
+              ),
             ),
-          ),
       ],
     );
   }

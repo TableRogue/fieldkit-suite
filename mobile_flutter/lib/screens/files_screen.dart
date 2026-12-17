@@ -75,14 +75,18 @@ class _FilesScreenState extends State<FilesScreen> {
       animation: widget.appState,
       builder: (context, _) {
         final st = widget.appState;
+        final effectiveFilter =
+            (_projectFilter == '全局' || _projectFilter == '全部' || st.projects.contains(_projectFilter))
+                ? _projectFilter
+                : st.activeProject;
         final projTabs = [
           st.activeProject,
           '全局',
           '全部',
           ...st.projects.where((p) => p != st.activeProject),
         ];
-        final list = _filterFiles();
-        final allMatches = _searchQuery.trim().isNotEmpty && _projectFilter != '全部'
+        final list = _filterFiles(overrideProject: effectiveFilter);
+        final allMatches = _searchQuery.trim().isNotEmpty && effectiveFilter != '全部'
             ? _filterFiles(overrideProject: '全部')
             : <ManagedFile>[];
 
@@ -142,7 +146,7 @@ class _FilesScreenState extends State<FilesScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                 child: Row(
                   children: projTabs.map((p) {
-                    final active = _projectFilter == p;
+                    final active = effectiveFilter == p;
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
@@ -164,7 +168,10 @@ class _FilesScreenState extends State<FilesScreen> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('暂无匹配文件', style: TextStyle(color: Color(0xFFA1A1AA), fontSize: 13)),
+                            Text(
+                              st.files.isEmpty ? '暂无文件，点击右上角 + 导入' : '暂无匹配文件',
+                              style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 13),
+                            ),
                             if (allMatches.isNotEmpty) ...[
                               const SizedBox(height: 10),
                               OutlinedButton(

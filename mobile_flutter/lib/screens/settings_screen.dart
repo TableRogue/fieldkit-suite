@@ -36,7 +36,7 @@ class SettingsScreen extends StatelessWidget {
                 const Divider(height: 1),
                 const ListTile(
                   title: Text('版本', style: TextStyle(fontSize: 14)),
-                  trailing: Text('v1.0.0', style: TextStyle(fontSize: 13, color: Color(0xFF71717A))),
+                  trailing: Text('v1.0.2', style: TextStyle(fontSize: 13, color: Color(0xFF71717A))),
                 ),
               ],
             ),

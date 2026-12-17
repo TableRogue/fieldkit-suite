@@ -18,9 +18,8 @@ class TagTemplate {
   });
 
   List<String> getL2Options(String selectedL1) {
-    final opts = l2ByL1[selectedL1];
-    if (opts != null && opts.isNotEmpty) return opts;
-    return ['默认点位'];
+    if (selectedL1.isEmpty) return const [];
+    return l2ByL1[selectedL1] ?? const [];
   }
 
   TagTemplate deepCopy() => TagTemplate.fromJson(toJson());
@@ -37,20 +36,30 @@ class TagTemplate {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   factory TagTemplate.fromJson(Map<String, dynamic> json) {
-    final rawL1 = (json['l1'] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ?? [];
-    final rawL3 = (json['l3'] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ?? [];
-    final rawL4 = (json['l4'] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ?? [];
-    if (rawL1.isEmpty || rawL3.isEmpty || rawL4.isEmpty) {
-      throw const FormatException('标签模板缺少必要的 l1 / l3 / l4 层级');
+    final hasAnyField = json.containsKey('name') ||
+        json.containsKey('levels') ||
+        json.containsKey('l1') ||
+        json.containsKey('l2ByL1') ||
+        json.containsKey('l3') ||
+        json.containsKey('l4');
+    if (!hasAnyField) {
+      throw const FormatException('无效的标签模板 JSON');
     }
-    final rawLevels = (json['levels'] as List?)?.map((e) => e.toString()).toList();
-    final levels = (rawLevels != null && rawLevels.length == 4) ? rawLevels : ['一级', '二级', '三级', '四级'];
+
+    final rawL1 = (json['l1'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+    final rawL3 = (json['l3'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+    final rawL4 = (json['l4'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+
+    final rawLevels = (json['levels'] as List?)?.map((e) => e.toString().trim()).toList();
+    final levels = (rawLevels != null && rawLevels.length == 4 && rawLevels.every((e) => e.isNotEmpty))
+        ? rawLevels
+        : ['区域', '点位', '设备', '状态'];
 
     final Map<String, List<String>> l2Map = {};
     final srcL2 = json['l2ByL1'] is Map ? Map<String, dynamic>.from(json['l2ByL1'] as Map) : <String, dynamic>{};
     for (final k in rawL1) {
-      final arr = (srcL2[k] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ?? [];
-      l2Map[k] = arr.isNotEmpty ? arr : ['默认点位'];
+      final arr = (srcL2[k] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+      l2Map[k] = arr;
     }
 
     return TagTemplate(
@@ -81,15 +90,30 @@ class PhotoItem {
     this.localPath,
   });
 
+  List<String> get nonEmptyTags => tags.map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+
   String buildFilename(int index) {
     final seq = (index + 1).toString().padLeft(2, '0');
-    return '${tags.join('_')}_${dateCompact}_$seq.jpg';
+    final valid = nonEmptyTags;
+    final prefix = valid.isEmpty ? '未分类' : valid.join('_');
+    return '${prefix}_${dateCompact}_$seq.jpg';
   }
 
   String buildNestedPath(int index) {
     final seq = (index + 1).toString().padLeft(2, '0');
-    return '${tags.join('/')}/${dateCompact}_$seq.jpg';
+    final valid = nonEmptyTags;
+    final folder = valid.isEmpty ? '未分类' : valid.join('/');
+    return '$folder/${dateCompact}_$seq.jpg';
   }
+
+  PhotoItem copyWith({String? project}) => PhotoItem(
+        id: id,
+        project: project ?? this.project,
+        tags: List<String>.from(tags),
+        timestamp: timestamp,
+        dateCompact: dateCompact,
+        localPath: localPath,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -251,6 +275,18 @@ class LanDevice {
   const LanDevice({required this.name, required this.ip, this.port = 8765});
 
   String get baseUrl => 'http://$ip:$port';
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'ip': ip,
+        'port': port,
+      };
+
+  factory LanDevice.fromJson(Map<String, dynamic> j) => LanDevice(
+        name: j['name']?.toString() ?? 'Windows 终端',
+        ip: j['ip']?.toString() ?? '',
+        port: (j['port'] as num?)?.toInt() ?? 8765,
+      );
 }
 
 class LanTransferItem {

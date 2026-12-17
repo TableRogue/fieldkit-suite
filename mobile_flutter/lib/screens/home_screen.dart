@@ -14,6 +14,12 @@ class HomeScreen extends StatelessWidget {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
   }
 
+  void _toast(BuildContext context, String msg) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
   Future<void> _showAddProjectDialog(BuildContext context) async {
     final ctrl = TextEditingController();
     final res = await showDialog<String>(
@@ -36,12 +42,156 @@ class HomeScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _showRenameProjectDialog(BuildContext context, String oldName) async {
+    final ctrl = TextEditingController(text: oldName);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入新的项目名称'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (res != null && res.trim().isNotEmpty && res.trim() != oldName) {
+      final ok = appState.renameProject(oldName, res);
+      if (!ok && context.mounted) {
+        _toast(context, '项目名已存在或无效');
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteProject(BuildContext context, String projectName) async {
+    if (appState.projects.length <= 1) {
+      _toast(context, '至少保留一个项目，可先新建项目或直接重命名');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        content: Text('确认删除项目「$projectName」？（仅从项目列表移除，已保存的照片和文件不会丢失）'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      appState.deleteProject(projectName);
+    }
+  }
+
+  Future<void> _showManageProjectsSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetCtx) => AnimatedBuilder(
+        animation: appState,
+        builder: (ctx, _) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('项目管理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    TextButton.icon(
+                      onPressed: () => _showAddProjectDialog(ctx),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('新建项目', style: TextStyle(fontSize: 13)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: appState.projects.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final p = appState.projects[i];
+                      final isActive = p == appState.activeProject;
+                      return Container(
+                        decoration: BoxDecoration(
+                          color: isActive ? const Color(0xFFF4F4F5) : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isActive ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+                          ),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          title: Text(
+                            p,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
+                            ),
+                          ),
+                          leading: Icon(
+                            isActive ? Icons.radio_button_checked : Icons.radio_button_off,
+                            size: 18,
+                            color: isActive ? const Color(0xFF18181B) : const Color(0xFFA1A1AA),
+                          ),
+                          onTap: () {
+                            appState.switchProject(p);
+                            Navigator.pop(sheetCtx);
+                          },
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: '重命名',
+                                icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF52525B)),
+                                onPressed: () => _showRenameProjectDialog(ctx, p),
+                              ),
+                              IconButton(
+                                tooltip: '删除',
+                                icon: Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: appState.projects.length > 1 ? Colors.redAccent : const Color(0xFFD4D4D8),
+                                ),
+                                onPressed: () => _confirmDeleteProject(ctx, p),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
       child: Column(
         children: [
-          // Top Inline Anchored Project Dropdown (no bottom sheet)
+          // Top Inline Anchored Project Dropdown
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
             child: Row(
@@ -53,6 +203,8 @@ class HomeScreen extends StatelessWidget {
                   onSelected: (val) {
                     if (val == '__add__') {
                       _showAddProjectDialog(context);
+                    } else if (val == '__manage__') {
+                      _showManageProjectsSheet(context);
                     } else {
                       appState.switchProject(val);
                     }
@@ -64,7 +216,9 @@ class HomeScreen extends StatelessWidget {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(p, style: const TextStyle(fontSize: 13)),
+                            Flexible(
+                              child: Text(p, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                            ),
                             if (p == appState.activeProject)
                               const Icon(Icons.check, size: 16, color: Color(0xFF18181B)),
                           ],
@@ -79,6 +233,16 @@ class HomeScreen extends StatelessWidget {
                           Icon(Icons.add, size: 16),
                           SizedBox(width: 6),
                           Text('新建项目', style: TextStyle(fontSize: 13)),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: '__manage__',
+                      child: Row(
+                        children: [
+                          Icon(Icons.tune, size: 16),
+                          SizedBox(width: 6),
+                          Text('管理项目（重命名 / 删除）', style: TextStyle(fontSize: 13)),
                         ],
                       ),
                     ),
