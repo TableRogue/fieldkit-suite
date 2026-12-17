@@ -11,23 +11,22 @@ class AppState extends ChangeNotifier {
   List<String> projects = ['默认项目'];
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
 
-  // Tool 1: Photo Archiving & Dynamic N-Level Tag Templates
+  // Tool 1: Photo Archiving & True Tree N-Level Tag Templates
   String? activeTemplateKey = 'default';
   Map<String, TagTemplate> tagTemplates = {
     'default': TagTemplate(
       name: '默认模板',
       levels: [
         TagLevel(name: '区域'),
-        TagLevel(name: '点位'),
+        TagLevel(name: '子区域'),
         TagLevel(name: '设备'),
-        TagLevel(name: '状态'),
       ],
     ),
   };
 
   TagTemplate? get currentTags => activeTemplateKey != null ? tagTemplates[activeTemplateKey] : null;
 
-  List<String> selectedTags = ['', '', '', ''];
+  List<String> selectedTags = ['', '', ''];
   bool watermarkEnabled = true;
   bool gridEnabled = false;
   String cameraAspectRatio = 'full'; // 'full' | '4:3' | '16:9' | '1:1'
@@ -267,25 +266,48 @@ class AppState extends ChangeNotifier {
     save();
   }
 
-  // --- Dynamic N-Level Tag & Template Actions ---
+  // --- True Tree Tag & Template Actions ---
   void selectTag(int level, String value) {
     final tpl = currentTags;
     if (tpl == null || level < 0 || level >= tpl.levelCount) return;
     _syncSelectedTagsWithCurrentTemplate();
 
-    if (selectedTags[level] == value) {
-      selectedTags[level] = '';
-    } else {
-      selectedTags[level] = value;
+    final deselected = selectedTags[level] == value;
+    selectedTags[level] = deselected ? '' : value;
+
+    // Cascade-update all subsequent tree-mode levels cleanly
+    for (int i = level + 1; i < tpl.levelCount; i++) {
+      if (!tpl.levelItems[i].shared) {
+        if (deselected) {
+          selectedTags[i] = '';
+        } else {
+          final valid = tpl.getOptionsForLevel(i, selectedTags);
+          if (!valid.contains(selectedTags[i])) {
+            selectedTags[i] = valid.isNotEmpty ? valid.first : '';
+          }
+        }
+      }
     }
 
-    // Cascade-update any subsequent parent-linked levels
-    for (int i = level + 1; i < tpl.levelCount; i++) {
-      if (tpl.levelItems[i].linkedToParent) {
+    notifyListeners();
+    save();
+  }
+
+  /// Directly selects an entire tree path (e.g. when tapping a node in the tree overview).
+  void selectTreePath(List<String> treePath) {
+    final tpl = currentTags;
+    if (tpl == null) return;
+    _syncSelectedTagsWithCurrentTemplate();
+
+    int treeCursor = 0;
+    for (int i = 0; i < tpl.levelCount; i++) {
+      if (tpl.levelItems[i].shared) continue;
+      if (treeCursor < treePath.length) {
+        selectedTags[i] = treePath[treeCursor];
+        treeCursor++;
+      } else {
         final valid = tpl.getOptionsForLevel(i, selectedTags);
-        if (!valid.contains(selectedTags[i])) {
-          selectedTags[i] = valid.isNotEmpty ? valid.first : '';
-        }
+        selectedTags[i] = valid.isNotEmpty ? valid.first : '';
       }
     }
 
@@ -300,26 +322,27 @@ class AppState extends ChangeNotifier {
     _syncSelectedTagsWithCurrentTemplate();
 
     final item = tpl.levelItems[level];
-    if (item.linkedToParent && level > 0) {
-      final parentVal = selectedTags[level - 1];
-      if (parentVal.isEmpty) return false;
-      item.optionsByParent.putIfAbsent(parentVal, () => []);
-      if (!item.optionsByParent[parentVal]!.contains(v)) {
-        item.optionsByParent[parentVal]!.add(v);
+    if (item.shared && level > 0) {
+      if (!item.sharedOptions.contains(v)) {
+        item.sharedOptions.add(v);
       }
     } else {
-      if (!item.options.contains(v)) {
-        item.options.add(v);
+      final ancestorPath = tpl.resolveAncestorPath(level, selectedTags);
+      if (ancestorPath == null) return false;
+      final siblings = tpl.findChildrenListForPath(ancestorPath);
+      if (siblings == null) return false;
+      if (!siblings.any((n) => n.name == v)) {
+        siblings.add(TagNode(name: v));
       }
     }
+
     selectedTags[level] = v;
 
+    // Auto-sync downstream tree levels (clears stale children from previous sibling branch!)
     for (int i = level + 1; i < tpl.levelCount; i++) {
-      if (tpl.levelItems[i].linkedToParent) {
+      if (!tpl.levelItems[i].shared) {
         final valid = tpl.getOptionsForLevel(i, selectedTags);
-        if (!valid.contains(selectedTags[i])) {
-          selectedTags[i] = valid.isNotEmpty ? valid.first : '';
-        }
+        selectedTags[i] = valid.isNotEmpty ? valid.first : '';
       }
     }
 
@@ -334,37 +357,39 @@ class AppState extends ChangeNotifier {
     _syncSelectedTagsWithCurrentTemplate();
 
     final item = tpl.levelItems[level];
-    if (item.linkedToParent && level > 0) {
-      final parentVal = selectedTags[level - 1];
-      if (parentVal.isNotEmpty) {
-        item.optionsByParent[parentVal]?.remove(value);
-      }
+    if (item.shared && level > 0) {
+      item.sharedOptions.remove(value);
     } else {
-      item.options.remove(value);
-    }
-
-    // If next level is parent-linked, clean up orphaned child mapping
-    if (level + 1 < tpl.levelCount && tpl.levelItems[level + 1].linkedToParent) {
-      tpl.levelItems[level + 1].optionsByParent.remove(value);
+      final ancestorPath = tpl.resolveAncestorPath(level, selectedTags);
+      if (ancestorPath == null) return;
+      final siblings = tpl.findChildrenListForPath(ancestorPath);
+      siblings?.removeWhere((n) => n.name == value);
     }
 
     if (selectedTags[level] == value) {
       final remaining = tpl.getOptionsForLevel(level, selectedTags);
       selectedTags[level] = remaining.isNotEmpty ? remaining.first : '';
+      for (int i = level + 1; i < tpl.levelCount; i++) {
+        if (!tpl.levelItems[i].shared) {
+          final valid = tpl.getOptionsForLevel(i, selectedTags);
+          selectedTags[i] = valid.isNotEmpty ? valid.first : '';
+        }
+      }
     }
+
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
   }
 
-  bool addTemplateLevel(String levelName, {bool linkedToParent = false}) {
+  bool addTemplateLevel(String levelName, {bool shared = false}) {
     final tpl = currentTags;
     final clean = levelName.trim();
     if (tpl == null || clean.isEmpty) return false;
     tpl.levelItems.add(
       TagLevel(
         name: clean,
-        linkedToParent: linkedToParent && tpl.levelItems.isNotEmpty,
+        shared: shared && tpl.levelItems.isNotEmpty,
       ),
     );
     selectedTags.add('');
@@ -383,28 +408,53 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  void toggleTemplateLevelLink(int levelIndex, bool linked) {
+  void toggleTemplateLevelShared(int levelIndex, bool makeShared) {
     final tpl = currentTags;
     if (tpl == null || levelIndex <= 0 || levelIndex >= tpl.levelCount) return;
     final item = tpl.levelItems[levelIndex];
-    if (item.linkedToParent == linked) return;
-    item.linkedToParent = linked;
-    if (!linked && item.options.isEmpty && item.optionsByParent.isNotEmpty) {
-      // Preserve existing tags when switching from linked to independent
-      final merged = <String>[];
-      for (final list in item.optionsByParent.values) {
-        for (final t in list) {
-          if (!merged.contains(t)) merged.add(t);
+    if (item.shared == makeShared) return;
+
+    final depth = tpl.treeDepthOf(levelIndex);
+    if (makeShared) {
+      // Tree -> Shared: collect existing names at this tree depth & collapse this depth out of tree
+      final existingNames = tpl.collectNamesAtTreeDepth(depth);
+      for (final n in existingNames) {
+        if (!item.sharedOptions.contains(n)) item.sharedOptions.add(n);
+      }
+      tpl.collapseTreeDepth(depth);
+      item.shared = true;
+    } else {
+      // Shared -> Tree: attach sharedOptions under current (or first) parent at depth - 1
+      final opts = List<String>.from(item.sharedOptions);
+      item.shared = false;
+      item.sharedOptions = [];
+      if (opts.isNotEmpty && depth > 0) {
+        final parentPath = tpl.resolveAncestorPath(levelIndex, selectedTags);
+        List<TagNode>? targetList = parentPath != null ? tpl.findChildrenListForPath(parentPath) : null;
+        if (targetList == null && tpl.tree.isNotEmpty) {
+          // Walk first branch down to depth - 1
+          List<TagNode> cur = tpl.tree;
+          for (int d = 0; d < depth - 1 && cur.isNotEmpty; d++) {
+            cur = cur.first.children;
+          }
+          if (cur.isNotEmpty) targetList = cur.first.children;
+        }
+        if (targetList != null) {
+          final existingDeeper = List<TagNode>.from(targetList);
+          targetList.clear();
+          for (int i = 0; i < opts.length; i++) {
+            targetList.add(
+              TagNode(
+                name: opts[i],
+                children: i == 0 ? existingDeeper : [],
+              ),
+            );
+          }
         }
       }
-      item.options = merged;
-    } else if (linked && item.optionsByParent.isEmpty && item.options.isNotEmpty) {
-      final parentVal = selectedTags.length > levelIndex - 1 ? selectedTags[levelIndex - 1] : '';
-      if (parentVal.isNotEmpty) {
-        item.optionsByParent[parentVal] = List<String>.from(item.options);
-      }
     }
-    _syncSelectedTagsWithCurrentTemplate();
+
+    _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
     save();
   }
@@ -412,14 +462,23 @@ class AppState extends ChangeNotifier {
   bool deleteTemplateLevel(int levelIndex) {
     final tpl = currentTags;
     if (tpl == null || tpl.levelCount <= 1 || levelIndex < 0 || levelIndex >= tpl.levelCount) return false;
+
+    final wasShared = tpl.levelItems[levelIndex].shared;
+    final depth = tpl.treeDepthOf(levelIndex);
+
     tpl.levelItems.removeAt(levelIndex);
+    if (!wasShared) {
+      tpl.collapseTreeDepth(depth);
+    }
+
     if (levelIndex < selectedTags.length) {
       selectedTags.removeAt(levelIndex);
     }
     if (tpl.levelItems.isNotEmpty) {
-      tpl.levelItems.first.linkedToParent = false;
+      tpl.levelItems.first.shared = false;
     }
-    _syncSelectedTagsWithCurrentTemplate();
+
+    _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
     save();
     return true;
@@ -432,7 +491,7 @@ class AppState extends ChangeNotifier {
     final key = 'tpl_${DateTime.now().millisecondsSinceEpoch}';
     tagTemplates[key] = TagTemplate(
       name: cleanName,
-      levels: finalNames.map((n) => TagLevel(name: n)).toList(),
+      levels: finalNames.map((n) => TagLevel(name: n, shared: false)).toList(),
     );
     activeTemplateKey = key;
     selectedTags = List<String>.filled(finalNames.length, '');

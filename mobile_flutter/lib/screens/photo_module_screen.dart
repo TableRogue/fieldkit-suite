@@ -404,19 +404,24 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       return;
     }
     final item = tpl.levelItems[level];
-    if (item.linkedToParent && level > 0) {
-      final parentVal = (level - 1 < widget.appState.selectedTags.length) ? widget.appState.selectedTags[level - 1] : '';
-      if (parentVal.isEmpty) {
-        _toast('请先添加并选择上一级「${tpl.levelItems[level - 1].name}」');
-        return;
-      }
+    final missingParent = tpl.missingParentLevelName(level, widget.appState.selectedTags);
+    if (missingParent != null) {
+      _toast('请先添加并选择上级「$missingParent」');
+      return;
     }
+
+    final ancestorPath = (!item.shared && level > 0)
+        ? tpl.resolveAncestorPath(level, widget.appState.selectedTags)
+        : null;
+    final title = (ancestorPath != null && ancestorPath.isNotEmpty)
+        ? '在「${ancestorPath.join(' / ')}」下新增「${item.name}」'
+        : '新增「${item.name}」';
 
     final ctrl = TextEditingController();
     final val = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('新增「${item.name}」', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        title: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
         content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: '输入标签名')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
@@ -432,9 +437,26 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   Future<void> _confirmDeleteTag(int level, String tag) async {
     final tpl = widget.appState.currentTags;
     if (tpl == null || level < 0 || level >= tpl.levelCount) return;
-    final levelName = tpl.levelItems[level].name;
-    final nextLinked = (level + 1 < tpl.levelCount && tpl.levelItems[level + 1].linkedToParent);
-    final extra = nextLinked ? '（该标签下关联的「${tpl.levelItems[level + 1].name}」也会一并移除）' : '';
+    final item = tpl.levelItems[level];
+    final levelName = item.name;
+
+    bool hasSubtree = false;
+    if (!item.shared) {
+      final ancestorPath = tpl.resolveAncestorPath(level, widget.appState.selectedTags);
+      if (ancestorPath != null) {
+        final siblings = tpl.findChildrenListForPath(ancestorPath);
+        if (siblings != null) {
+          for (final n in siblings) {
+            if (n.name == tag && n.children.isNotEmpty) {
+              hasSubtree = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    final extra = hasSubtree ? '（该节点下的全部子标签也会一并删除）' : '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -460,7 +482,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final tpl = widget.appState.currentTags;
     if (tpl == null) return;
     final nameCtrl = TextEditingController();
-    bool linked = false;
+    bool shared = false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -474,7 +496,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 autofocus: true,
                 decoration: InputDecoration(
                   labelText: '第 ${tpl.levelCount + 1} 级名称',
-                  hintText: '例如：楼层 / 机柜 / 编号 / 状态',
+                  hintText: '例如：子区域 / 设备 / 状态',
                 ),
               ),
               if (tpl.levelCount >= 1) ...[
@@ -482,10 +504,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  title: Text('联动上一级「${tpl.levelItems.last.name}」', style: const TextStyle(fontSize: 13)),
-                  subtitle: const Text('开启后，不同上级标签可维护各自独立的下级选项', style: TextStyle(fontSize: 11)),
-                  value: linked,
-                  onChanged: (v) => setDialogState(() => linked = v),
+                  title: const Text('跨分支通用（不按上级隔离）', style: TextStyle(fontSize: 13)),
+                  subtitle: const Text('默认关闭：按树状归属到当前上级；仅“状态”等所有分支共用项建议开启', style: TextStyle(fontSize: 11)),
+                  value: shared,
+                  onChanged: (v) => setDialogState(() => shared = v),
                 ),
               ],
             ],
@@ -498,7 +520,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       ),
     );
     if (ok == true && nameCtrl.text.trim().isNotEmpty) {
-      widget.appState.addTemplateLevel(nameCtrl.text.trim(), linkedToParent: linked);
+      widget.appState.addTemplateLevel(nameCtrl.text.trim(), shared: shared);
       _toast('已新增层级「${nameCtrl.text.trim()}」');
     }
   }
@@ -557,7 +579,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final nameCtrl = TextEditingController();
     final levelCtrls = <TextEditingController>[
       TextEditingController(text: '区域'),
-      TextEditingController(text: '点位'),
+      TextEditingController(text: '子区域'),
       TextEditingController(text: '设备'),
     ];
 
@@ -1310,16 +1332,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           final levelItem = tpl.levelItems[lvl];
                           final opts = tpl.getOptionsForLevel(lvl, st.selectedTags);
                           final selectedVal = lvl < st.selectedTags.length ? st.selectedTags[lvl] : '';
-                          final waitingParent = levelItem.linkedToParent &&
-                              lvl > 0 &&
-                              (lvl - 1 >= st.selectedTags.length || st.selectedTags[lvl - 1].isEmpty);
+                          final missingParent = tpl.missingParentLevelName(lvl, st.selectedTags);
 
                           return Padding(
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Row(
                               children: [
                                 SizedBox(
-                                  width: 38,
+                                  width: 40,
                                   child: Text(
                                     levelItem.name,
                                     overflow: TextOverflow.ellipsis,
@@ -1369,7 +1389,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                                 if (opts.isEmpty) ...[
                                                   const SizedBox(width: 3),
                                                   Text(
-                                                    waitingParent ? '先选${tpl.levelItems[lvl - 1].name}' : '添加',
+                                                    missingParent != null ? '先选$missingParent' : '添加',
                                                     style: const TextStyle(fontSize: 10, color: Colors.white54),
                                                   ),
                                                 ],
@@ -1622,7 +1642,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '层级配置（共 ${tpl.levelCount} 级）',
+                  '树状层级配置（共 ${tpl.levelCount} 级）',
                   style: const TextStyle(fontSize: 13, color: Color(0xFF71717A), fontWeight: FontWeight.w500),
                 ),
                 TextButton.icon(
@@ -1632,17 +1652,52 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 ),
               ],
             ),
-            const SizedBox(height: 6),
+            // Active tree branch path breadcrumb
+            Builder(
+              builder: (_) {
+                final activePath = <String>[];
+                for (int i = 0; i < tpl.levelCount; i++) {
+                  final v = i < st.selectedTags.length ? st.selectedTags[i].trim() : '';
+                  if (v.isNotEmpty) activePath.add(v);
+                }
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF4F4F5),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.account_tree_outlined, size: 14, color: Color(0xFF52525B)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          activePath.isEmpty ? '当前路径：未选中节点（点击下方标签切换分支）' : '当前路径：${activePath.join(' › ')}',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF27272A), fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
             for (int lvl = 0; lvl < tpl.levelCount; lvl++) ...[
               Builder(
                 builder: (_) {
                   final levelItem = tpl.levelItems[lvl];
                   final items = tpl.getOptionsForLevel(lvl, st.selectedTags);
                   final selectedVal = lvl < st.selectedTags.length ? st.selectedTags[lvl] : '';
-                  final parentVal = (lvl > 0 && lvl - 1 < st.selectedTags.length) ? st.selectedTags[lvl - 1] : '';
-                  final subtitle = (levelItem.linkedToParent && lvl > 0 && parentVal.isNotEmpty)
-                      ? '（所属：$parentVal）'
-                      : '';
+                  final missingParent = tpl.missingParentLevelName(lvl, st.selectedTags);
+                  final ancestorPath = (!levelItem.shared && lvl > 0)
+                      ? tpl.resolveAncestorPath(lvl, st.selectedTags)
+                      : null;
+                  final subtitle = levelItem.shared
+                      ? '（跨分支通用）'
+                      : (ancestorPath != null && ancestorPath.isNotEmpty)
+                          ? '（所属：${ancestorPath.join(' / ')}）'
+                          : '';
+
                   return Container(
                     margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(14),
@@ -1697,13 +1752,13 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                     scale: 0.72,
                                     alignment: Alignment.centerLeft,
                                     child: Switch(
-                                      value: levelItem.linkedToParent,
-                                      onChanged: (v) => st.toggleTemplateLevelLink(lvl, v),
+                                      value: levelItem.shared,
+                                      onChanged: (v) => st.toggleTemplateLevelShared(lvl, v),
                                     ),
                                   ),
                                 ),
                                 Text(
-                                  '联动上一级「${tpl.levelItems[lvl - 1].name}」',
+                                  levelItem.shared ? '跨分支通用（所有上级共用）' : '树状归属（仅属于当前上级分支）',
                                   style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
                                 ),
                               ],
@@ -1713,9 +1768,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              levelItem.linkedToParent && lvl > 0 && parentVal.isEmpty
-                                  ? '请先在上一级添加并选中「${tpl.levelItems[lvl - 1].name}」'
-                                  : '暂无标签，点击右上角「+ 标签」添加',
+                              missingParent != null
+                                  ? '请先在上一级添加并选中「$missingParent」后再添加子标签'
+                                  : '当前分支暂无标签，点击右上角「+ 标签」添加',
                               style: const TextStyle(fontSize: 12, color: Color(0xFFA1A1AA)),
                             ),
                           )
@@ -1753,9 +1808,109 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 },
               ),
             ],
+            if (tpl.tree.isNotEmpty) _buildTreePreviewCard(tpl, st),
           ],
         ],
       ],
+    );
+  }
+
+  Widget _buildTreePreviewCard(TagTemplate tpl, AppState st) {
+    final treeLevelNames = tpl.levelItems.where((e) => !e.shared).map((e) => e.name).toList();
+    final selectedTreePath = <String>[];
+    for (int i = 0; i < tpl.levelCount; i++) {
+      if (!tpl.levelItems[i].shared) {
+        selectedTreePath.add(i < st.selectedTags.length ? st.selectedTags[i] : '');
+      }
+    }
+
+    final rows = <Widget>[];
+    void walk(List<TagNode> nodes, List<String> prefixPath) {
+      final depth = prefixPath.length;
+      for (int i = 0; i < nodes.length; i++) {
+        final node = nodes[i];
+        final isLast = i == nodes.length - 1;
+        final fullPath = [...prefixPath, node.name];
+        bool isOnSelectedBranch = fullPath.length <= selectedTreePath.length;
+        if (isOnSelectedBranch) {
+          for (int k = 0; k < fullPath.length; k++) {
+            if (selectedTreePath[k] != fullPath[k]) {
+              isOnSelectedBranch = false;
+              break;
+            }
+          }
+        }
+        final levelTag = depth < treeLevelNames.length ? treeLevelNames[depth] : '${depth + 1}级';
+
+        rows.add(
+          InkWell(
+            onTap: () => st.selectTreePath(fullPath),
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(depth * 18.0 + 4, 5, 6, 5),
+              child: Row(
+                children: [
+                  Text(
+                    depth == 0 ? '● ' : (isLast ? '└─ ' : '├─ '),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFFA1A1AA),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFFF4F4F5),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      node.name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: isOnSelectedBranch ? FontWeight.w600 : FontWeight.normal,
+                        color: isOnSelectedBranch ? Colors.white : const Color(0xFF27272A),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(levelTag, style: const TextStyle(fontSize: 10, color: Color(0xFFA1A1AA))),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        if (node.children.isNotEmpty) {
+          walk(node.children, fullPath);
+        }
+      }
+    }
+
+    walk(tpl.tree, const []);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE4E4E7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.account_tree_outlined, size: 15, color: Color(0xFF52525B)),
+              SizedBox(width: 6),
+              Text('树状结构总览（点击节点定位分支）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF52525B))),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...rows,
+        ],
+      ),
     );
   }
 

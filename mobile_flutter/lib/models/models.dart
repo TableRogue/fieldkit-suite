@@ -1,101 +1,240 @@
 import 'dart:convert';
 
-class TagLevel {
+class TagNode {
   String name;
-  List<String> options;
-  bool linkedToParent;
-  Map<String, List<String>> optionsByParent;
+  List<TagNode> children;
 
-  TagLevel({
-    required this.name,
-    List<String>? options,
-    this.linkedToParent = false,
-    Map<String, List<String>>? optionsByParent,
-  })  : options = options ?? [],
-        optionsByParent = optionsByParent ?? {};
+  TagNode({required this.name, List<TagNode>? children}) : children = children ?? [];
 
-  List<String> getOptions(String parentValue) {
-    if (!linkedToParent) return options;
-    if (parentValue.isEmpty) return const [];
-    return optionsByParent[parentValue] ?? const [];
-  }
-
-  TagLevel deepCopy() => TagLevel(
+  TagNode deepCopy() => TagNode(
         name: name,
-        options: List<String>.from(options),
-        linkedToParent: linkedToParent,
-        optionsByParent: optionsByParent.map((k, v) => MapEntry(k, List<String>.from(v))),
+        children: children.map((c) => c.deepCopy()).toList(),
       );
 
   Map<String, dynamic> toJson() => {
         'name': name,
-        'options': options,
-        'linkedToParent': linkedToParent,
-        if (linkedToParent || optionsByParent.isNotEmpty) 'optionsByParent': optionsByParent,
+        if (children.isNotEmpty) 'children': children.map((c) => c.toJson()).toList(),
+      };
+
+  factory TagNode.fromJson(Map<String, dynamic> json) {
+    final n = json['name']?.toString().trim() ?? '';
+    final rawChildren = json['children'];
+    final parsedChildren = <TagNode>[];
+    if (rawChildren is List) {
+      for (final item in rawChildren) {
+        if (item is Map) {
+          final child = TagNode.fromJson(Map<String, dynamic>.from(item));
+          if (child.name.isNotEmpty) parsedChildren.add(child);
+        } else if (item is String && item.trim().isNotEmpty) {
+          parsedChildren.add(TagNode(name: item.trim()));
+        }
+      }
+    }
+    return TagNode(name: n, children: parsedChildren);
+  }
+}
+
+class TagLevel {
+  String name;
+  /// When false (default), tags at this level belong strictly to the ancestor tree path.
+  /// When true, this level shares one common option list across all branches (e.g., global "状态").
+  bool shared;
+  List<String> sharedOptions;
+
+  TagLevel({
+    required this.name,
+    this.shared = false,
+    List<String>? sharedOptions,
+  }) : sharedOptions = sharedOptions ?? [];
+
+  TagLevel deepCopy() => TagLevel(
+        name: name,
+        shared: shared,
+        sharedOptions: List<String>.from(sharedOptions),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'shared': shared,
+        if (shared || sharedOptions.isNotEmpty) 'sharedOptions': sharedOptions,
       };
 
   factory TagLevel.fromJson(Map<String, dynamic> json, {String fallbackName = '标签'}) {
     final name = (json['name']?.toString().trim().isNotEmpty ?? false)
         ? json['name'].toString().trim()
         : fallbackName;
-    final opts = (json['options'] as List?)
+    final shared = json['shared'] == true;
+    final opts = (json['sharedOptions'] as List?)
             ?.map((e) => e.toString().trim())
             .where((e) => e.isNotEmpty)
             .toList() ??
         [];
-    final linked = json['linkedToParent'] == true;
-    final Map<String, List<String>> byParent = {};
-    if (json['optionsByParent'] is Map) {
-      final raw = Map<String, dynamic>.from(json['optionsByParent'] as Map);
-      for (final entry in raw.entries) {
-        final list = (entry.value as List?)
-                ?.map((e) => e.toString().trim())
-                .where((e) => e.isNotEmpty)
-                .toList() ??
-            [];
-        byParent[entry.key] = list;
-      }
-    }
-    return TagLevel(
-      name: name,
-      options: opts,
-      linkedToParent: linked,
-      optionsByParent: byParent,
-    );
+    return TagLevel(name: name, shared: shared, sharedOptions: opts);
   }
 }
 
 class TagTemplate {
   String name;
   List<TagLevel> levelItems;
+  List<TagNode> tree;
 
   TagTemplate({
     required this.name,
     required List<TagLevel> levels,
-  }) : levelItems = levels.isNotEmpty ? levels : [TagLevel(name: '标签')];
+    List<TagNode>? tree,
+  })  : levelItems = levels.isNotEmpty ? levels : [TagLevel(name: '区域')],
+        tree = tree ?? [] {
+    if (levelItems.isNotEmpty) {
+      levelItems.first.shared = false;
+    }
+  }
 
   int get levelCount => levelItems.length;
 
   List<String> get levelNames => levelItems.map((e) => e.name).toList();
 
+  /// Returns the indices of tree-mode (non-shared) levels strictly preceding [levelIndex].
+  List<int> ancestorTreeLevelIndices(int levelIndex) {
+    final res = <int>[];
+    for (int i = 0; i < levelIndex && i < levelItems.length; i++) {
+      if (!levelItems[i].shared) res.add(i);
+    }
+    return res;
+  }
+
+  /// Returns the depth of [levelIndex] inside [tree] (count of preceding non-shared levels).
+  int treeDepthOf(int levelIndex) => ancestorTreeLevelIndices(levelIndex).length;
+
+  /// Returns the selected ancestor tag names leading to [levelIndex] in the tree.
+  /// Returns null if any required ancestor level has no selection.
+  List<String>? resolveAncestorPath(int levelIndex, List<String> selectedTags) {
+    final path = <String>[];
+    for (final idx in ancestorTreeLevelIndices(levelIndex)) {
+      final val = idx < selectedTags.length ? selectedTags[idx].trim() : '';
+      if (val.isEmpty) return null;
+      path.add(val);
+    }
+    return path;
+  }
+
+  /// Returns the mutable child-node list in [tree] for the given [ancestorPath].
+  /// Returns null if the ancestor path does not exist in [tree].
+  List<TagNode>? findChildrenListForPath(List<String> ancestorPath) {
+    List<TagNode> current = tree;
+    for (final seg in ancestorPath) {
+      TagNode? found;
+      for (final node in current) {
+        if (node.name == seg) {
+          found = node;
+          break;
+        }
+      }
+      if (found == null) return null;
+      current = found.children;
+    }
+    return current;
+  }
+
+  /// Returns the available tag names for [levelIndex] given [selectedTags].
   List<String> getOptionsForLevel(int levelIndex, List<String> selectedTags) {
     if (levelIndex < 0 || levelIndex >= levelItems.length) return const [];
     final level = levelItems[levelIndex];
-    if (!level.linkedToParent || levelIndex == 0) {
-      return level.options;
+    if (level.shared && levelIndex > 0) {
+      return level.sharedOptions;
     }
-    final parentVal = (levelIndex - 1 < selectedTags.length) ? selectedTags[levelIndex - 1] : '';
-    return level.getOptions(parentVal);
+    final ancestorPath = resolveAncestorPath(levelIndex, selectedTags);
+    if (ancestorPath == null) return const [];
+    final nodes = findChildrenListForPath(ancestorPath);
+    if (nodes == null) return const [];
+    return nodes.map((n) => n.name).toList();
+  }
+
+  /// Returns the missing ancestor level name if [levelIndex] requires selecting a parent first.
+  String? missingParentLevelName(int levelIndex, List<String> selectedTags) {
+    if (levelIndex <= 0 || levelIndex >= levelItems.length) return null;
+    if (levelItems[levelIndex].shared) return null;
+    for (final idx in ancestorTreeLevelIndices(levelIndex)) {
+      final val = idx < selectedTags.length ? selectedTags[idx].trim() : '';
+      if (val.isEmpty) return levelItems[idx].name;
+    }
+    return null;
+  }
+
+  /// Collects all unique node names currently located at [targetDepth] in [tree].
+  List<String> collectNamesAtTreeDepth(int targetDepth) {
+    final result = <String>[];
+    void walk(List<TagNode> nodes, int depth) {
+      for (final node in nodes) {
+        if (depth == targetDepth) {
+          if (!result.contains(node.name)) result.add(node.name);
+        } else if (depth < targetDepth) {
+          walk(node.children, depth + 1);
+        }
+      }
+    }
+
+    walk(tree, 0);
+    return result;
+  }
+
+  static List<TagNode> _mergeNodeLists(List<TagNode> lists) {
+    final merged = <TagNode>[];
+    for (final node in lists) {
+      TagNode? existing;
+      for (final m in merged) {
+        if (m.name == node.name) {
+          existing = m;
+          break;
+        }
+      }
+      if (existing == null) {
+        merged.add(node.deepCopy());
+      } else {
+        existing.children = _mergeNodeLists([...existing.children, ...node.children]);
+      }
+    }
+    return merged;
+  }
+
+  /// Removes [targetDepth] from [tree], promoting grandchildren up one level cleanly.
+  void collapseTreeDepth(int targetDepth) {
+    if (targetDepth < 0) return;
+    if (targetDepth == 0) {
+      final promoted = <TagNode>[];
+      for (final root in tree) {
+        promoted.addAll(root.children);
+      }
+      tree = _mergeNodeLists(promoted);
+      return;
+    }
+
+    void walk(List<TagNode> nodes, int depth) {
+      for (final node in nodes) {
+        if (depth == targetDepth - 1) {
+          final promoted = <TagNode>[];
+          for (final child in node.children) {
+            promoted.addAll(child.children);
+          }
+          node.children = _mergeNodeLists(promoted);
+        } else if (depth < targetDepth - 1) {
+          walk(node.children, depth + 1);
+        }
+      }
+    }
+
+    walk(tree, 0);
   }
 
   TagTemplate deepCopy() => TagTemplate(
         name: name,
         levels: levelItems.map((e) => e.deepCopy()).toList(),
+        tree: tree.map((n) => n.deepCopy()).toList(),
       );
 
   Map<String, dynamic> toJson() => {
         'name': name,
         'levels': levelItems.map((e) => e.toJson()).toList(),
+        'tree': tree.map((n) => n.toJson()).toList(),
       };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -103,6 +242,7 @@ class TagTemplate {
   factory TagTemplate.fromJson(Map<String, dynamic> json) {
     final hasAnyField = json.containsKey('name') ||
         json.containsKey('levels') ||
+        json.containsKey('tree') ||
         json.containsKey('l1') ||
         json.containsKey('l2ByL1') ||
         json.containsKey('l3') ||
@@ -115,29 +255,94 @@ class TagTemplate {
         ? json['name'].toString().trim()
         : '自定义模板';
 
-    // New flexible N-level schema: `levels` is a list of TagLevel maps
-    final rawLevels = json['levels'];
-    if (rawLevels is List && rawLevels.isNotEmpty && rawLevels.first is Map) {
+    // 1. Native tree schema (`tree` + `levels` of {name, shared, sharedOptions})
+    if (json['tree'] is List) {
+      final rawLevels = json['levels'] is List ? json['levels'] as List : const [];
       final parsedLevels = <TagLevel>[];
       for (int i = 0; i < rawLevels.length; i++) {
-        if (rawLevels[i] is Map) {
-          parsedLevels.add(
-            TagLevel.fromJson(
-              Map<String, dynamic>.from(rawLevels[i] as Map),
-              fallbackName: '${i + 1}级',
-            ),
-          );
+        final item = rawLevels[i];
+        if (item is Map) {
+          parsedLevels.add(TagLevel.fromJson(Map<String, dynamic>.from(item), fallbackName: '${i + 1}级'));
+        } else if (item is String && item.trim().isNotEmpty) {
+          parsedLevels.add(TagLevel(name: item.trim()));
         }
       }
       if (parsedLevels.isEmpty) {
         parsedLevels.add(TagLevel(name: '区域'));
       }
-      // Level 0 cannot be parent-linked
-      parsedLevels.first.linkedToParent = false;
-      return TagTemplate(name: tplName, levels: parsedLevels);
+      parsedLevels.first.shared = false;
+
+      final parsedTree = <TagNode>[];
+      for (final item in json['tree'] as List) {
+        if (item is Map) {
+          final node = TagNode.fromJson(Map<String, dynamic>.from(item));
+          if (node.name.isNotEmpty) parsedTree.add(node);
+        }
+      }
+      return TagTemplate(name: tplName, levels: parsedLevels, tree: parsedTree);
     }
 
-    // Legacy 4-level JSON compatibility (`levels: [String...]`, `l1`, `l2ByL1`, `l3`, `l4`)
+    // 2. v1.0.3 flat/linked N-level schema (`levels` of {name, options, linkedToParent, optionsByParent})
+    final rawLevels = json['levels'];
+    if (rawLevels is List && rawLevels.isNotEmpty && rawLevels.first is Map) {
+      final parsedLevels = <TagLevel>[];
+      final rawMaps = rawLevels.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+      final roots = <TagNode>[];
+
+      // Convert level 0 to tree roots
+      final l0Map = rawMaps.first;
+      parsedLevels.add(
+        TagLevel(
+          name: (l0Map['name']?.toString().trim().isNotEmpty ?? false) ? l0Map['name'].toString().trim() : '1级',
+          shared: false,
+        ),
+      );
+      final l0Opts = (l0Map['options'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+      for (final opt in l0Opts) {
+        roots.add(TagNode(name: opt));
+      }
+
+      // Attach subsequent levels into the tree (defaulting to tree mode)
+      List<TagNode> currentParents = roots;
+      for (int i = 1; i < rawMaps.length; i++) {
+        final m = rawMaps[i];
+        final lvName = (m['name']?.toString().trim().isNotEmpty ?? false) ? m['name'].toString().trim() : '${i + 1}级';
+        final linked = m['linkedToParent'] == true;
+        final opts = (m['options'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
+        final byParent = m['optionsByParent'] is Map ? Map<String, dynamic>.from(m['optionsByParent'] as Map) : <String, dynamic>{};
+
+        parsedLevels.add(TagLevel(name: lvName, shared: false));
+
+        final nextParents = <TagNode>[];
+        if (linked && byParent.isNotEmpty) {
+          for (final parent in currentParents) {
+            final childNames = (byParent[parent.name] as List?)
+                    ?.map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toList() ??
+                [];
+            for (final cn in childNames) {
+              final child = TagNode(name: cn);
+              parent.children.add(child);
+              nextParents.add(child);
+            }
+          }
+        } else if (opts.isNotEmpty && currentParents.isNotEmpty) {
+          // Migrate unlinked options onto the first parent branch so tree separation starts cleanly
+          final anchor = currentParents.first;
+          for (final cn in opts) {
+            final child = TagNode(name: cn);
+            anchor.children.add(child);
+            nextParents.add(child);
+          }
+        }
+        currentParents = nextParents;
+      }
+
+      return TagTemplate(name: tplName, levels: parsedLevels, tree: roots);
+    }
+
+    // 3. Legacy v1.0.0 4-level JSON compatibility (`levels: [String...]`, `l1`, `l2ByL1`, `l3`, `l4`)
     final legacyNames = (rawLevels is List)
         ? rawLevels.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
         : <String>[];
@@ -146,27 +351,28 @@ class TagTemplate {
     final rawL1 = (json['l1'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
     final rawL3 = (json['l3'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
     final rawL4 = (json['l4'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
-
-    final Map<String, List<String>> l2Map = {};
     final srcL2 = json['l2ByL1'] is Map ? Map<String, dynamic>.from(json['l2ByL1'] as Map) : <String, dynamic>{};
+
+    final roots = <TagNode>[];
     for (final k in rawL1) {
       final arr = (srcL2[k] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? [];
-      l2Map[k] = arr;
+      roots.add(
+        TagNode(
+          name: k,
+          children: arr.map((c) => TagNode(name: c)).toList(),
+        ),
+      );
     }
-    final hasLinkedL2 = l2Map.values.any((list) => list.isNotEmpty);
 
     return TagTemplate(
       name: tplName,
       levels: [
-        TagLevel(name: nameAt(0, '区域'), options: rawL1),
-        TagLevel(
-          name: nameAt(1, '点位'),
-          linkedToParent: hasLinkedL2,
-          optionsByParent: hasLinkedL2 ? l2Map : {},
-        ),
-        TagLevel(name: nameAt(2, '设备'), options: rawL3),
-        TagLevel(name: nameAt(3, '状态'), options: rawL4),
+        TagLevel(name: nameAt(0, '区域'), shared: false),
+        TagLevel(name: nameAt(1, '点位'), shared: false),
+        TagLevel(name: nameAt(2, '设备'), shared: rawL3.isNotEmpty, sharedOptions: rawL3),
+        TagLevel(name: nameAt(3, '状态'), shared: rawL4.isNotEmpty, sharedOptions: rawL4),
       ],
+      tree: roots,
     );
   }
 }
