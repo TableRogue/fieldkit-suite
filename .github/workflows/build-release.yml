@@ -80,7 +80,7 @@ jobs:
 
   build-ios-flutter:
     name: iOS App (unsigned .ipa)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
