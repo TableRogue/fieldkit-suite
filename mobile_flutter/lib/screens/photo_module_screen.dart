@@ -1918,7 +1918,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final photos = widget.appState.photos;
     final levelNames = widget.appState.currentTags?.levelNames ?? const ['标签'];
     final flatPreview = '${levelNames.join('_')}_日期_序号.jpg';
-    final nestedPreview = '按 ${levelNames.join('/')} 自动建立嵌套目录';
+    final nestedPreview = '按 ${levelNames.join('/')} 建目录，文件沿用扁平命名';
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -1934,19 +1934,19 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
             child: Column(
               children: [
                 RadioListTile<bool>(
-                  value: false,
-                  groupValue: _nestedExport,
-                  title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: Text(flatPreview, style: const TextStyle(fontSize: 11)),
-                  onChanged: (v) => setState(() => _nestedExport = v ?? false),
-                ),
-                const Divider(height: 1),
-                RadioListTile<bool>(
                   value: true,
                   groupValue: _nestedExport,
                   title: const Text('层级目录压缩包 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   subtitle: Text(nestedPreview, style: const TextStyle(fontSize: 11)),
                   onChanged: (v) => setState(() => _nestedExport = v ?? true),
+                ),
+                const Divider(height: 1),
+                RadioListTile<bool>(
+                  value: false,
+                  groupValue: _nestedExport,
+                  title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: Text(flatPreview, style: const TextStyle(fontSize: 11)),
+                  onChanged: (v) => setState(() => _nestedExport = v ?? false),
                 ),
               ],
             ),

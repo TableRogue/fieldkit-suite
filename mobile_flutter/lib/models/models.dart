@@ -404,10 +404,9 @@ class PhotoItem {
   }
 
   String buildNestedPath(int index) {
-    final seq = (index + 1).toString().padLeft(2, '0');
     final valid = nonEmptyTags;
     final folder = valid.isEmpty ? '未分类' : valid.join('/');
-    return '$folder/${dateCompact}_$seq.jpg';
+    return '$folder/${buildFilename(index)}';
   }
 
   PhotoItem copyWith({String? project}) => PhotoItem(

@@ -7,8 +7,8 @@ import '../models/models.dart';
 
 class ExportService {
   /// Exports selected photos into a ZIP archive using either:
-  /// - `nestedFolders = false`: flat filenames with tags (`区域_点位_设备_状态_日期_序号.jpg`)
-  /// - `nestedFolders = true`: nested folder hierarchy (`区域/点位/设备/状态/日期_序号.jpg`)
+  /// - `nestedFolders = true`: nested folder hierarchy with flat filenames (`区域/子区域/设备/区域_子区域_设备_日期_序号.jpg`)
+  /// - `nestedFolders = false`: flat filenames with tags (`区域_子区域_设备_日期_序号.jpg`)
   Future<File> buildPhotoArchiveZip({
     required String projectName,
     required List<PhotoItem> photos,

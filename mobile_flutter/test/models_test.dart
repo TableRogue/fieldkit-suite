@@ -148,7 +148,7 @@ void main() {
       dateCompact: '20261217',
     );
     expect(p.buildFilename(0), '卧室_床铺_被子_20261217_01.jpg');
-    expect(p.buildNestedPath(0), '卧室/床铺/被子/20261217_01.jpg');
+    expect(p.buildNestedPath(0), '卧室/床铺/被子/卧室_床铺_被子_20261217_01.jpg');
 
     final untagged = PhotoItem(
       id: 'p2',
@@ -158,7 +158,7 @@ void main() {
       dateCompact: '20261217',
     );
     expect(untagged.buildFilename(0), '未分类_20261217_01.jpg');
-    expect(untagged.buildNestedPath(0), '未分类/20261217_01.jpg');
+    expect(untagged.buildNestedPath(0), '未分类/未分类_20261217_01.jpg');
   });
 
   test('ManagedFile live search matches name, ext, global, and version note', () {
