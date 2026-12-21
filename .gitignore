@@ -1,0 +1,21 @@
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Signing keys (NEVER commit)
+*.jks
+*.keystore
+keystore-info.txt
+key.properties
+
+# Flutter / Dart build artifacts
+mobile_flutter/.dart_tool/
+mobile_flutter/.flutter-plugins
+mobile_flutter/.flutter-plugins-dependencies
+mobile_flutter/build/
+
+# Windows Go Hub build / runtime outputs
+windows_lan_hub/*.exe
+windows_lan_hub/received_files/

@@ -1,0 +1,202 @@
+name: Build FieldKit Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build-windows-go:
+    name: Windows LAN Hub (.exe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run Go Unit & HTTP Integration Tests
+        working-directory: windows_lan_hub
+        run: go test -v ./...
+
+      - name: Cross-Compile Windows Single-File EXE
+        working-directory: windows_lan_hub
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags="-s -w" -o FieldKit-LAN-Hub-windows-amd64.exe .
+
+      - name: Upload Windows EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-windows-exe
+          path: windows_lan_hub/FieldKit-LAN-Hub-windows-amd64.exe
+
+  build-android-flutter:
+    name: Android App (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: 'stable'
+
+      - name: Initialize Android Platform Scaffold & Preserve Manifest
+        working-directory: mobile_flutter
+        run: |
+          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          flutter create . --platforms=android --org com.fieldkit.toolbox --project-name fieldkit_toolbox
+          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          rm -f test/widget_test.dart
+
+      - name: Configure Android Release Signing
+        working-directory: mobile_flutter
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing! Refusing to sign release APK with an ephemeral debug key."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/build.gradle.kts")
+          text = p.read_text(encoding="utf-8")
+          signing_block = (
+              '    signingConfigs {\n'
+              '        create("release") {\n'
+              '            storeFile = file("release-keystore.jks")\n'
+              '            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""\n'
+              '            keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""\n'
+              '            keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""\n'
+              '        }\n'
+              '    }\n\n'
+              '    buildTypes {'
+          )
+          assert "buildTypes {" in text, "buildTypes { not found in build.gradle.kts"
+          assert 'signingConfigs.getByName("debug")' in text, 'signingConfigs.getByName("debug") not found in build.gradle.kts'
+          text = text.replace("    buildTypes {", signing_block, 1)
+          text = text.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")', 1)
+          assert 'create("release")' in text and 'getByName("release")' in text, "Failed to apply release signing config"
+          p.write_text(text, encoding="utf-8")
+          print("Patched android/app/build.gradle.kts with persistent release signing config.")
+          PY
+
+      - name: Fetch Dependencies & Run Flutter Tests
+        working-directory: mobile_flutter
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build Android Release APK
+        working-directory: mobile_flutter
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/FieldKit-Android-release.apk
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
+          CERT_OUT=$("$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/FieldKit-Android-release.apk)
+          echo "$CERT_OUT"
+          if echo "$CERT_OUT" | grep -q "Android Debug"; then
+            echo "::error::APK is signed with Android Debug key!"
+            exit 1
+          fi
+          if ! echo "$CERT_OUT" | grep -q "CN=FieldKit Suite"; then
+            echo "::error::APK is NOT signed with CN=FieldKit Suite release key!"
+            exit 1
+          fi
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-android-apk
+          path: mobile_flutter/build/app/outputs/flutter-apk/FieldKit-Android-release.apk
+
+  build-ios-flutter:
+    name: iOS App (unsigned .ipa)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: 'stable'
+
+      - name: Initialize iOS Platform Scaffold & Preserve Info.plist
+        working-directory: mobile_flutter
+        run: |
+          cp ios/Runner/Info.plist /tmp/Info.plist
+          flutter create . --platforms=ios --org com.fieldkit.toolbox --project-name fieldkit_toolbox
+          cp /tmp/Info.plist ios/Runner/Info.plist
+          rm -f test/widget_test.dart
+
+      - name: Fetch Dependencies & Run Flutter Tests
+        working-directory: mobile_flutter
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build iOS App (No Codesign)
+        working-directory: mobile_flutter
+        run: |
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r FieldKit-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldkit-ios-unsigned-ipa
+          path: mobile_flutter/build/ios/ipa/FieldKit-iOS-unsigned.ipa
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows-go, build-android-flutter, build-ios-flutter]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download All Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$REPO" \
+              --title "FieldKit Suite $TAG" \
+              --generate-notes
+          fi
