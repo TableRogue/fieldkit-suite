@@ -2,7 +2,7 @@
 
 面向现场工程实施人员的离线优先工具箱套件，包含：
 
-- **`mobile_flutter/`**：Android + iOS 双端 Flutter 应用（一套代码），内置 4 个同级核心模块：
+- **`mobile_flutter/`**：Android 移动端 Flutter 应用，内置 4 个同级核心模块：
   1. **拍照归档**：单屏深色取景器、自定义多级树状联动标签、自定义水印/网格、平铺/层级目录归档库、扁平命名或层级目录 `.zip` 导出、标签模板 `.json` 导入导出。
   2. **便签**：极简现场速记（全部 / 待办 / 置顶，支持勾选与置顶）。
   3. **局域网传输**：弱网/无外网环境下与 Windows 终端双向收发文件与文本字段；右上角从本机选文件，左下角联动文件管理选文件。
@@ -10,7 +10,6 @@
 - **`windows_lan_hub/`**：Windows 电脑端局域网文件与文本收发工具（Go 纯标准库零依赖，单文件 `.exe`），启动后自动监听局域网端口并打开本地极简操作台，支持拖拽上传、下载、文本双向同步与 UDP 自动发现。
 - **`.github/workflows/build-release.yml`**：GitHub Actions 一键自动化构建流水线，推送到 GitHub 后自动编译产出：
   - Android 安装包：`FieldKit-Android-release.apk`
-  - iOS 未签名构建包：`FieldKit-iOS-unsigned.ipa`（可用 AltStore / Sideloadly / 自签证书安装，或在 macOS Xcode 中配置团队证书签名）
   - Windows 单文件可执行程序：`FieldKit-LAN-Hub-windows-amd64.exe`
 
 ---
@@ -27,10 +26,9 @@
    git push -u origin main
    ```
 2. 打开仓库的 **Actions** 页面，运行 **Build FieldKit Release**（或推送 `v*` 标签自动触发）。
-3. 构建完成后，在 Workflow Run 底部的 **Artifacts** 中直接下载三端产物：
+3. 构建完成后，在 Workflow Run 底部的 **Artifacts** 中直接下载双端产物：
    - `fieldkit-windows-exe`
    - `fieldkit-android-apk`
-   - `fieldkit-ios-unsigned-ipa`
 
 ---
 
@@ -54,23 +52,20 @@ GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o FieldKit-LAN-Hub.exe .
 - 自动侦测本机局域网 IP（默认端口 `8765`，UDP 发现端口 `8766`）。
 - 自动打开浏览器管理界面，也可通过命令行参数自定义：`FieldKit-LAN-Hub.exe -port 8765 -dir ./received_files -name 现场实施终端`。
 
-### 2. Android / iOS 移动端（Flutter 3.24+）
+### 2. Android 移动端（Flutter 3.24+）
 
 ```bash
 cd mobile_flutter
-flutter create . --platforms=android,ios
+flutter create . --platforms=android
 flutter pub get
 flutter test
 
 # 构建 Android APK
 flutter build apk --release
 # 产物位置: build/app/outputs/flutter-apk/app-release.apk
-
-# 构建 iOS（需 macOS + Xcode）
-flutter build ios --release
 ```
 
-> 说明：`flutter create . --platforms=android,ios` 会自动补齐原生 Gradle / Xcode 脚手架，同时保留本工程已配置好的 `lib/`、`test/`、`pubspec.yaml`、`AndroidManifest.xml` 与 `Info.plist` 权限项。
+> 说明：`flutter create . --platforms=android` 会自动补齐原生 Gradle 脚手架，同时保留本工程已配置好的 `lib/`、`test/`、`pubspec.yaml` 与 `AndroidManifest.xml` 权限项。
 
 ---
 
