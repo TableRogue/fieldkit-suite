@@ -24,6 +24,40 @@ class _LanScreenState extends State<LanScreen> {
   final TextEditingController _textCtrl = TextEditingController();
   late int _tab = widget.initialTab;
   bool _loading = false;
+  bool _scanning = false;
+  bool _hasScanned = false;
+  String? _scanStatus;
+  List<String> _localLanIps = const [];
+  final Set<String> _onlineKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLocalLanIps();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_tab == 1) {
+        _discoverDevices(autoTriggered: true);
+      } else if (widget.appState.activeLanDevice != null && widget.appState.lanItems.isEmpty) {
+        _refreshItems();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadLocalLanIps() async {
+    final ips = await _lan.getLocalLanAddresses();
+    if (mounted) {
+      setState(() => _localLanIps = ips);
+    }
+  }
+
+  String _deviceKey(LanDevice dev) => '${dev.ip}:${dev.port}';
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -192,14 +226,71 @@ class _LanScreenState extends State<LanScreen> {
     );
   }
 
-  Future<void> _discoverDevices() async {
-    setState(() => _loading = true);
-    final found = await _lan.discoverDevices();
-    for (final dev in found) {
-      widget.appState.addLanDevice(dev, select: widget.appState.lanDevices.isEmpty);
+  Future<void> _discoverDevices({bool autoTriggered = false}) async {
+    if (_scanning) return;
+    final hadDevicesBefore = widget.appState.lanDevices.isNotEmpty;
+    final previousActive = widget.appState.activeLanDevice;
+    final previousActiveKey = previousActive != null ? _deviceKey(previousActive) : null;
+    final discoveredInThisScan = <String>{};
+
+    setState(() {
+      _scanning = true;
+      _scanStatus = '正在探测局域网终端...';
+    });
+
+    final ips = await _lan.getLocalLanAddresses();
+    if (mounted) {
+      setState(() => _localLanIps = ips);
     }
-    if (mounted) setState(() => _loading = false);
-    _toast(found.isEmpty ? '未扫描到终端，可手动输入 Windows 端 IP' : '发现 ${found.length} 台局域网终端');
+
+    final found = await _lan.discoverDevices(
+      knownDevices: List<LanDevice>.from(widget.appState.lanDevices),
+      onStatusChanged: (status) {
+        if (mounted) setState(() => _scanStatus = status);
+      },
+      onDeviceFound: (dev) {
+        final key = _deviceKey(dev);
+        discoveredInThisScan.add(key);
+        widget.appState.addLanDevice(
+          dev,
+          select: !hadDevicesBefore && discoveredInThisScan.length == 1,
+        );
+        if (mounted) {
+          setState(() => _onlineKeys.add(key));
+        }
+      },
+    );
+
+    if (!mounted) return;
+
+    // Update online markers to match the latest scan results
+    _onlineKeys
+      ..clear()
+      ..addAll(found.map(_deviceKey));
+
+    // If the previously selected device is unreachable while a live terminal was found, switch to it
+    if (found.isNotEmpty &&
+        (previousActiveKey == null || !_onlineKeys.contains(previousActiveKey))) {
+      final firstOnline = found.first;
+      final idx = widget.appState.lanDevices.indexWhere(
+        (d) => d.ip == firstOnline.ip && d.port == firstOnline.port,
+      );
+      if (idx >= 0) {
+        widget.appState.selectLanDevice(idx);
+      }
+    }
+
+    setState(() {
+      _scanning = false;
+      _hasScanned = true;
+      _scanStatus = null;
+    });
+
+    if (!autoTriggered || found.isNotEmpty) {
+      _toast(
+        found.isEmpty ? '未扫描到终端，请检查网络或使用「手动 IP」' : '发现 ${found.length} 台在线局域网终端',
+      );
+    }
   }
 
   Future<void> _addManualDevice() async {
@@ -216,9 +307,12 @@ class _LanScreenState extends State<LanScreen> {
               controller: ipCtrl,
               autofocus: true,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: '局域网 IP', hintText: '例如 192.168.1.100'),
+              decoration: const InputDecoration(
+                labelText: '局域网 IP 或完整地址',
+                hintText: '如 192.168.1.100 或 http://192.168.1.100:8765',
+              ),
             ),
-            TextField(controller: portCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '端口')),
+            TextField(controller: portCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '端口（完整地址含端口时自动覆盖）')),
           ],
         ),
         actions: [
@@ -228,12 +322,19 @@ class _LanScreenState extends State<LanScreen> {
       ),
     );
     if (ok == true && ipCtrl.text.trim().isNotEmpty) {
-      final ip = ipCtrl.text.trim();
-      final port = int.tryParse(portCtrl.text.trim()) ?? 8765;
-      final probed = await _lan.pingDevice(ip, port: port);
-      final dev = probed ?? LanDevice(name: 'Windows 终端 ($ip)', ip: ip, port: port);
+      final defaultPort = int.tryParse(portCtrl.text.trim()) ?? LanService.defaultHttpPort;
+      final endpoint = LanService.parseEndpoint(ipCtrl.text, defaultPort: defaultPort);
+      if (endpoint == null) {
+        _toast('地址格式无效，请输入如 192.168.1.100');
+        return;
+      }
+      final probed = await _lan.pingDevice(endpoint.host, port: endpoint.port);
+      final dev = probed ?? LanDevice(name: 'Windows 终端 (${endpoint.host})', ip: endpoint.host, port: endpoint.port);
       widget.appState.addLanDevice(dev, select: true);
-      _toast(probed != null ? '已连通 ${dev.name}' : '已添加终端地址（请确认 Windows 端已启动）');
+      if (probed != null && mounted) {
+        setState(() => _onlineKeys.add(_deviceKey(dev)));
+      }
+      _toast(probed != null ? '已连通 ${dev.name}' : '已添加终端地址（暂未连通，请确认 Windows 端已启动且防火墙已放行）');
     }
   }
 
@@ -271,7 +372,12 @@ class _LanScreenState extends State<LanScreen> {
   Widget _tabPill(int idx, String label) {
     final active = _tab == idx;
     return GestureDetector(
-      onTap: () => setState(() => _tab = idx),
+      onTap: () {
+        setState(() => _tab = idx);
+        if (idx == 1 && !_hasScanned && !_scanning && widget.appState.lanDevices.isEmpty) {
+          _discoverDevices(autoTriggered: true);
+        }
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         decoration: BoxDecoration(
@@ -409,9 +515,15 @@ class _LanScreenState extends State<LanScreen> {
           children: [
             Expanded(
               child: FilledButton.icon(
-                onPressed: _loading ? null : _discoverDevices,
-                icon: const Icon(Icons.radar, size: 16),
-                label: Text(_loading ? '正在扫描...' : '扫描局域网终端'),
+                onPressed: _scanning ? null : () => _discoverDevices(),
+                icon: _scanning
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.radar, size: 16),
+                label: Text(_scanning ? '正在扫描...' : '扫描局域网终端'),
               ),
             ),
             const SizedBox(width: 10),
@@ -422,16 +534,60 @@ class _LanScreenState extends State<LanScreen> {
             ),
           ],
         ),
+        if (_localLanIps.isNotEmpty || _scanStatus != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE4E4E7)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_localLanIps.isNotEmpty)
+                  Text(
+                    '本机局域网 IP：${_localLanIps.join(' / ')}',
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                  ),
+                if (_scanStatus != null) ...[
+                  if (_localLanIps.isNotEmpty) const SizedBox(height: 2),
+                  Text(
+                    _scanStatus!,
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         if (devices.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 48),
-            child: Center(
-              child: Text(
-                '暂无局域网终端，请先启动 Windows 端后点击扫描或手动添加 IP',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Color(0xFFA1A1AA)),
-              ),
+          Container(
+            margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFE4E4E7)),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '暂无局域网终端',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF18181B)),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  '1. 确认 Windows 端已运行 FieldKit-LAN-Hub\n'
+                  '2. 手机与电脑连接同一 Wi-Fi 或同一热点（手机热点/电脑热点均可）\n'
+                  '3. 若 Windows 弹出防火墙提示，请勾选允许访问专用/公用网络\n'
+                  '4. 也可点击右上「手动 IP」直接粘贴电脑端显示的地址',
+                  style: TextStyle(fontSize: 12, height: 1.5, color: Color(0xFF71717A)),
+                ),
+              ],
             ),
           )
         else
@@ -446,8 +602,22 @@ class _LanScreenState extends State<LanScreen> {
                 ),
               ),
               child: ListTile(
+                leading: Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _onlineKeys.contains(_deviceKey(devices[i]))
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFFD4D4D8),
+                  ),
+                ),
+                minLeadingWidth: 16,
                 title: Text(devices[i].name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                subtitle: Text(devices[i].baseUrl, style: const TextStyle(fontSize: 12)),
+                subtitle: Text(
+                  '${devices[i].baseUrl}${_onlineKeys.contains(_deviceKey(devices[i])) ? ' · 在线' : ''}',
+                  style: const TextStyle(fontSize: 12),
+                ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -455,13 +625,17 @@ class _LanScreenState extends State<LanScreen> {
                     IconButton(
                       tooltip: '移除设备',
                       icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFA1A1AA)),
-                      onPressed: () => widget.appState.deleteLanDevice(i),
+                      onPressed: () {
+                        _onlineKeys.remove(_deviceKey(devices[i]));
+                        widget.appState.deleteLanDevice(i);
+                      },
                     ),
                   ],
                 ),
                 onTap: () {
                   widget.appState.selectLanDevice(i);
                   setState(() => _tab = 0);
+                  _refreshItems();
                 },
               ),
             ),

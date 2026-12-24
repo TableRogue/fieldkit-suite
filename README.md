@@ -87,4 +87,4 @@ flutter build ios --release
 | `/api/download/{id}` | `GET` | 下载指定文件 |
 | `/api/items/{id}` | `DELETE` | 删除记录及对应文件 |
 | `/api/events` | `GET` | SSE 实时推送流（桌面界面即时刷新） |
-| UDP `:8766` | 广播 | 发送 `FIELDKIT_DISCOVER`，Windows 端回复本机 JSON 地址信息 |
+| UDP `:8766` / `:8767` | 发现 | 手机向各网卡广播 `FIELDKIT_DISCOVER` 至 `:8766`、监听 Windows 端 `:8767` 定时信标，并自动启用网段 TCP/HTTP 探测兜底 |

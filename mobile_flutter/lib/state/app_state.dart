@@ -617,7 +617,11 @@ class AppState extends ChangeNotifier {
       if (select) activeLanDeviceIndex = existingIdx;
     } else {
       lanDevices.insert(0, device);
-      if (select) activeLanDeviceIndex = 0;
+      if (select || lanDevices.length == 1) {
+        activeLanDeviceIndex = 0;
+      } else {
+        activeLanDeviceIndex = (activeLanDeviceIndex + 1).clamp(0, lanDevices.length - 1);
+      }
     }
     notifyListeners();
     save();
@@ -635,6 +639,8 @@ class AppState extends ChangeNotifier {
     lanDevices.removeAt(index);
     if (lanDevices.isEmpty) {
       activeLanDeviceIndex = 0;
+    } else if (index < activeLanDeviceIndex) {
+      activeLanDeviceIndex -= 1;
     } else if (activeLanDeviceIndex >= lanDevices.length) {
       activeLanDeviceIndex = lanDevices.length - 1;
     }

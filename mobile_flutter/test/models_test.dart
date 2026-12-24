@@ -197,6 +197,22 @@ void main() {
     expect(st.deleteProject('一期改造'), isFalse);
   });
 
+  test('AppState addLanDevice and deleteLanDevice preserve activeLanDeviceIndex accurately', () {
+    final st = AppState();
+    st.addLanDevice(const LanDevice(name: 'PC-A', ip: '192.168.1.10', port: 8765), select: true);
+    expect(st.activeLanDevice?.name, 'PC-A');
+
+    // Adding a second device without selecting must keep PC-A active
+    st.addLanDevice(const LanDevice(name: 'PC-B', ip: '192.168.1.20', port: 8765), select: false);
+    expect(st.lanDevices.length, 2);
+    expect(st.activeLanDevice?.name, 'PC-A');
+
+    // Deleting an item before the active index must keep PC-A active
+    st.deleteLanDevice(0);
+    expect(st.lanDevices.length, 1);
+    expect(st.activeLanDevice?.name, 'PC-A');
+  });
+
   test('saveAndCropPhotoInIsolate runs cleanly in isolate without capture errors', () async {
     final tempDir = await Directory.systemTemp.createTemp('fieldkit_crop_test_');
     try {

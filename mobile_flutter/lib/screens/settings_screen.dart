@@ -31,12 +31,12 @@ class SettingsScreen extends StatelessWidget {
                 const Divider(height: 1),
                 ListTile(
                   title: const Text('局域网默认端口', style: TextStyle(fontSize: 14)),
-                  trailing: const Text('8765 (UDP 发现 8766)', style: TextStyle(fontSize: 12, color: Color(0xFF71717A))),
+                  trailing: const Text('8765 (UDP 8766 / 8767)', style: TextStyle(fontSize: 12, color: Color(0xFF71717A))),
                 ),
                 const Divider(height: 1),
                 const ListTile(
                   title: Text('版本', style: TextStyle(fontSize: 14)),
-                  trailing: Text('v0.1.0', style: TextStyle(fontSize: 13, color: Color(0xFF71717A))),
+                  trailing: Text('v0.1.1', style: TextStyle(fontSize: 13, color: Color(0xFF71717A))),
                 ),
               ],
             ),

@@ -49,6 +49,19 @@
       cursor: pointer;
     }
     .addr-pill:hover { background: #E4E4E7; }
+    .addr-group { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+    .addr-extras { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .addr-pill-sub {
+      background: #FAFAFA;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .addr-pill-sub:hover { background: #E4E4E7; color: var(--ink); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #10B981; }
     .panel {
       background: var(--card);
@@ -142,12 +155,15 @@
     <header class="header">
       <div>
         <div class="title" id="device-name">工勘 · 局域网收发终端</div>
-        <div class="sub">手机端在同一 Wi-Fi 下扫描或输入右侧地址即可双向收发文件与字段</div>
+        <div class="sub" id="device-sub">手机端在同一 Wi-Fi 或热点下扫描或输入右侧地址即可双向收发文件与字段</div>
       </div>
-      <button class="addr-pill" id="btn-copy-addr" title="点击复制局域网地址">
-        <span class="dot"></span>
-        <span id="lan-addr">加载中...</span>
-      </button>
+      <div class="addr-group">
+        <button class="addr-pill" id="btn-copy-addr" title="点击复制局域网地址">
+          <span class="dot"></span>
+          <span id="lan-addr">加载中...</span>
+        </button>
+        <div class="addr-extras" id="extra-addrs"></div>
+      </div>
     </header>
 
     <section class="panel">
@@ -214,9 +230,24 @@
     async function loadInfo() {
       const res = await fetch('/api/info');
       const info = await res.json();
-      document.getElementById('device-name').textContent = info.deviceName + ' · 局域网收发终端';
+      const ver = info.version ? ' v' + info.version : '';
+      document.getElementById('device-name').textContent = info.deviceName + ' · 局域网收发终端' + ver;
       currentLanUrl = 'http://' + info.ip + ':' + info.port;
       document.getElementById('lan-addr').textContent = currentLanUrl;
+
+      const extraWrap = document.getElementById('extra-addrs');
+      const extraIPs = (info.ips || []).filter(ip => ip && ip !== info.ip);
+      if (extraIPs.length > 0) {
+        extraWrap.innerHTML = extraIPs.map(ip => {
+          const u = 'http://' + ip + ':' + info.port;
+          return `<button class="addr-pill-sub" data-copy-url="${escapeHtml(u)}" title="备选网卡地址，点击复制">${escapeHtml(u)}</button>`;
+        }).join('');
+        extraWrap.querySelectorAll('[data-copy-url]').forEach(btn => {
+          btn.addEventListener('click', () => copyString(btn.dataset.copyUrl));
+        });
+      } else {
+        extraWrap.innerHTML = '';
+      }
     }
 
     async function loadItems() {
