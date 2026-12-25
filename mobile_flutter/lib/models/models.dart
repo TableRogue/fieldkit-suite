@@ -377,6 +377,112 @@ class TagTemplate {
   }
 }
 
+class ProjectTagData {
+  String? activeTemplateKey;
+  Map<String, TagTemplate> tagTemplates;
+  List<String> selectedTags;
+
+  ProjectTagData({
+    required this.activeTemplateKey,
+    required this.tagTemplates,
+    List<String>? selectedTags,
+  }) : selectedTags = selectedTags ?? [];
+
+  factory ProjectTagData.initial() => ProjectTagData(
+        activeTemplateKey: 'default',
+        tagTemplates: {
+          'default': TagTemplate(
+            name: '默认模板',
+            levels: [
+              TagLevel(name: '区域'),
+              TagLevel(name: '子区域'),
+              TagLevel(name: '设备'),
+            ],
+          ),
+        },
+        selectedTags: ['', '', ''],
+      );
+
+  TagTemplate? get currentTags => activeTemplateKey != null ? tagTemplates[activeTemplateKey] : null;
+
+  ProjectTagData deepCopy({bool preserveSelection = true}) => ProjectTagData(
+        activeTemplateKey: activeTemplateKey,
+        tagTemplates: tagTemplates.map((k, v) => MapEntry(k, v.deepCopy())),
+        selectedTags: preserveSelection ? List<String>.from(selectedTags) : <String>[],
+      );
+
+  void syncSelectedTags({bool autoPickFirst = false}) {
+    final tpl = currentTags;
+    if (tpl == null) {
+      selectedTags = [];
+      return;
+    }
+
+    final count = tpl.levelCount;
+    final next = List<String>.generate(
+      count,
+      (i) => i < selectedTags.length ? selectedTags[i] : '',
+    );
+
+    for (int i = 0; i < count; i++) {
+      final validOpts = tpl.getOptionsForLevel(i, next);
+      if (next[i].isNotEmpty && !validOpts.contains(next[i])) {
+        next[i] = '';
+      }
+      if (autoPickFirst && next[i].isEmpty && validOpts.isNotEmpty) {
+        next[i] = validOpts.first;
+      }
+    }
+    selectedTags = next;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'activeTemplateKey': activeTemplateKey,
+        'tagTemplates': tagTemplates.map((k, v) => MapEntry(k, v.toJson())),
+        'selectedTags': selectedTags,
+      };
+
+  factory ProjectTagData.fromJson(Map<String, dynamic> json) {
+    final Map<String, TagTemplate> templates;
+    if (json['tagTemplates'] is Map) {
+      final rawMap = Map<String, dynamic>.from(json['tagTemplates'] as Map);
+      final parsed = <String, TagTemplate>{};
+      for (final entry in rawMap.entries) {
+        if (entry.value is Map) {
+          try {
+            parsed[entry.key] = TagTemplate.fromJson(Map<String, dynamic>.from(entry.value as Map));
+          } catch (_) {}
+        }
+      }
+      templates = parsed;
+    } else {
+      templates = ProjectTagData.initial().tagTemplates;
+    }
+
+    String? activeKey;
+    if (json.containsKey('activeTemplateKey')) {
+      final key = json['activeTemplateKey']?.toString();
+      activeKey = (key != null && templates.containsKey(key))
+          ? key
+          : (templates.isNotEmpty ? templates.keys.first : null);
+    } else {
+      activeKey = templates.isNotEmpty ? templates.keys.first : null;
+    }
+
+    final selected = json['selectedTags'] is List
+        ? (json['selectedTags'] as List).map((e) => e.toString()).toList()
+        : <String>[];
+
+    final result = ProjectTagData(
+      activeTemplateKey: activeKey,
+      tagTemplates: templates,
+      selectedTags: selected,
+    );
+    result.syncSelectedTags();
+    return result;
+  }
+}
+
 class PhotoItem {
   final String id;
   final String project;
@@ -429,7 +535,7 @@ class PhotoItem {
 
   factory PhotoItem.fromJson(Map<String, dynamic> j) => PhotoItem(
         id: j['id'].toString(),
-        project: j['project'].toString(),
+        project: j['project']?.toString() ?? '',
         tags: (j['tags'] as List).map((e) => e.toString()).toList(),
         timestamp: j['timestamp'].toString(),
         dateCompact: j['dateCompact'].toString(),

@@ -774,7 +774,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   project: '全局',
                   isGlobal: true,
                   size: '${(await f.length() / 1024).toStringAsFixed(1)} KB',
-                  note: '导出自标签模板',
+                  note: '导出自「${widget.appState.activeProject}」标签模板',
                   localPath: f.path,
                 );
                 if (mounted) Navigator.pop(ctx);
@@ -946,7 +946,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _subTabBtn(0, '拍摄', isDark),
-                  _subTabBtn(1, '归档 ${widget.appState.photos.length}', isDark),
+                  _subTabBtn(1, '归档 ${widget.appState.currentProjectPhotos.length}', isDark),
                   _subTabBtn(2, '标签', isDark),
                   _subTabBtn(3, '导出', isDark),
                 ],
@@ -1072,9 +1072,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final targetRatio = _resolveTargetAspectRatio(isLandscape);
     final activeTagText = st.selectedTags.where((t) => t.trim().isNotEmpty).join(' · ');
 
+    final projectPhotos = st.currentProjectPhotos;
     final latestPhotoPath =
-        (st.photos.isNotEmpty && st.photos.first.localPath != null && File(st.photos.first.localPath!).existsSync())
-            ? st.photos.first.localPath!
+        (projectPhotos.isNotEmpty && projectPhotos.first.localPath != null && File(projectPhotos.first.localPath!).existsSync())
+            ? projectPhotos.first.localPath!
             : null;
 
     final isTorchOn = _flashMode == FlashMode.torch;
@@ -1462,7 +1463,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                         color: latestPhotoPath != null ? Colors.black38 : Colors.transparent,
                         alignment: Alignment.center,
                         child: Text(
-                          '${st.photos.length}',
+                          '${projectPhotos.length}',
                           style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
                         ),
                       ),
@@ -1520,60 +1521,111 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     );
   }
 
-  Widget _buildArchiveBody() {
-    final photos = widget.appState.photos;
-    if (photos.isEmpty) {
-      return const Center(child: Text('暂无已拍摄的归档照片', style: TextStyle(color: Color(0xFFA1A1AA))));
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: photos.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
-      itemBuilder: (context, i) {
-        final p = photos[i];
-        final tagTitle = p.nonEmptyTags.isEmpty ? '未打标照片' : p.nonEmptyTags.join(' / ');
-        return InkWell(
-          onTap: () => _showPhotoPreview(p, i),
-          borderRadius: BorderRadius.circular(14),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE4E4E7)),
+  Widget _buildProjectContextBar(String projectName, {String? trailingText}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE4E4E7)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.folder_outlined, size: 15, color: Color(0xFF52525B)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '当前项目：$projectName',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Color(0xFF27272A)),
             ),
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
-                  clipBehavior: Clip.antiAlias,
-                  child: (p.localPath != null && File(p.localPath!).existsSync())
-                      ? Image.file(File(p.localPath!), fit: BoxFit.cover)
-                      : const Icon(Icons.image_outlined, color: Color(0xFFA1A1AA)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          if (trailingText != null) ...[
+            const SizedBox(width: 8),
+            Text(
+              trailingText,
+              style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildArchiveBody() {
+    final st = widget.appState;
+    final photos = st.currentProjectPhotos;
+    if (photos.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            '当前项目「${st.activeProject}」暂无已拍摄的归档照片',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Color(0xFFA1A1AA)),
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
+        ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: photos.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (context, i) {
+              final p = photos[i];
+              final tagTitle = p.nonEmptyTags.isEmpty ? '未打标照片' : p.nonEmptyTags.join(' / ');
+              return InkWell(
+                onTap: () => _showPhotoPreview(p, i),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFE4E4E7)),
+                  ),
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
                     children: [
-                      Text(tagTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Text(p.buildFilename(i), style: const TextStyle(fontSize: 11, color: Color(0xFF71717A), fontFamily: 'monospace')),
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
+                        clipBehavior: Clip.antiAlias,
+                        child: (p.localPath != null && File(p.localPath!).existsSync())
+                            ? Image.file(File(p.localPath!), fit: BoxFit.cover)
+                            : const Icon(Icons.image_outlined, color: Color(0xFFA1A1AA)),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(tagTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(p.buildFilename(i), style: const TextStyle(fontSize: 11, color: Color(0xFF71717A), fontFamily: 'monospace')),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '删除照片',
+                        icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFA1A1AA)),
+                        onPressed: () => _confirmDeletePhoto(p),
+                      ),
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: '删除照片',
-                  icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFA1A1AA)),
-                  onPressed: () => _confirmDeletePhoto(p),
-                ),
-              ],
-            ),
+              );
+            },
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -1583,6 +1635,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _buildProjectContextBar(st.activeProject, trailingText: '独立标签'),
+        const SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -1939,8 +1993,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   }
 
   Widget _buildExportBody() {
-    final photos = widget.appState.photos;
-    final levelNames = widget.appState.currentTags?.levelNames ?? const ['标签'];
+    final st = widget.appState;
+    final photos = st.currentProjectPhotos;
+    final levelNames = st.currentTags?.levelNames ?? const ['标签'];
     final flatPreview = '${levelNames.join('_')}_日期_序号.jpg';
     final nestedPreview = '按 ${levelNames.join('/')} 建目录，文件沿用扁平命名';
 
@@ -1949,11 +2004,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
+          _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
+          const SizedBox(height: 12),
+          Material(
+            color: Colors.white,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFE4E4E7)),
+              side: const BorderSide(color: Color(0xFFE4E4E7)),
             ),
             child: Column(
               children: [
@@ -1986,11 +2044,13 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                         await Future.wait(List<Future<void>>.from(_pendingCrops));
                       }
                       final zipFile = await _exportService.buildPhotoArchiveZip(
-                        projectName: widget.appState.activeProject,
+                        projectName: st.activeProject,
                         photos: photos,
                         nestedFolders: _nestedExport,
                       );
-                      await SharePlus.instance.share(ShareParams(files: [XFile(zipFile.path)], text: '工勘照片归档包'));
+                      await SharePlus.instance.share(
+                        ShareParams(files: [XFile(zipFile.path)], text: '${st.activeProject} 照片归档包'),
+                      );
                     } finally {
                       if (mounted) setState(() => _exporting = false);
                     }

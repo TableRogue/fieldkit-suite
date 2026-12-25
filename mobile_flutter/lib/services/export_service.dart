@@ -30,7 +30,8 @@ class ExportService {
     final zipData = ZipEncoder().encode(archive);
     final dir = await getApplicationDocumentsDirectory();
     final modeLabel = nestedFolders ? '目录归档' : '扁平命名';
-    final outFile = File('${dir.path}/${projectName}_$modeLabel.zip');
+    final safeProject = projectName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final outFile = File('${dir.path}/${safeProject}_$modeLabel.zip');
     await outFile.writeAsBytes(zipData ?? <int>[]);
     return outFile;
   }

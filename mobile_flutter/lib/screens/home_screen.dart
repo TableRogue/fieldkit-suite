@@ -76,7 +76,7 @@ class HomeScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-        content: Text('确认删除项目「$projectName」？（仅从项目列表移除，已保存的照片和文件不会丢失）'),
+        content: Text('确认删除项目「$projectName」？（仅从项目列表移除，已保存的照片、标签和文件不会丢失）'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
@@ -144,6 +144,10 @@ class HomeScreen extends StatelessWidget {
                               fontSize: 14,
                               fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
                             ),
+                          ),
+                          subtitle: Text(
+                            '归档 ${appState.photosForProject(p).length} 张',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
                           ),
                           leading: Icon(
                             isActive ? Icons.radio_button_checked : Icons.radio_button_off,
@@ -295,7 +299,7 @@ class HomeScreen extends StatelessWidget {
           actions: [
             _SubPill(
               icon: Icons.photo_library_outlined,
-              label: '归档 (${appState.photos.length})',
+              label: '归档 (${appState.currentProjectPhotos.length})',
               onTap: () => _open(context, PhotoModuleScreen(appState: appState, initialTab: 1)),
             ),
             _SubPill(

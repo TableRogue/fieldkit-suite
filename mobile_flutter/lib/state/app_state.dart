@@ -11,22 +11,36 @@ class AppState extends ChangeNotifier {
   List<String> projects = ['默认项目'];
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
 
-  // Tool 1: Photo Archiving & True Tree N-Level Tag Templates
-  String? activeTemplateKey = 'default';
-  Map<String, TagTemplate> tagTemplates = {
-    'default': TagTemplate(
-      name: '默认模板',
-      levels: [
-        TagLevel(name: '区域'),
-        TagLevel(name: '子区域'),
-        TagLevel(name: '设备'),
-      ],
-    ),
+  // Tool 1: Photo Archiving & True Tree N-Level Tag Templates (isolated per project)
+  int _idCounter = 0;
+  final Map<String, ProjectTagData> _projectTagData = {
+    '默认项目': ProjectTagData.initial(),
   };
 
-  TagTemplate? get currentTags => activeTemplateKey != null ? tagTemplates[activeTemplateKey] : null;
+  ProjectTagData _tagDataFor(String projectName) =>
+      _projectTagData.putIfAbsent(projectName, ProjectTagData.initial);
 
-  List<String> selectedTags = ['', '', ''];
+  ProjectTagData get _activeTagData => _tagDataFor(activeProject);
+
+  String? get activeTemplateKey => _activeTagData.activeTemplateKey;
+  set activeTemplateKey(String? value) => _activeTagData.activeTemplateKey = value;
+
+  Map<String, TagTemplate> get tagTemplates => _activeTagData.tagTemplates;
+  set tagTemplates(Map<String, TagTemplate> value) => _activeTagData.tagTemplates = value;
+
+  TagTemplate? get currentTags => _activeTagData.currentTags;
+
+  List<String> get selectedTags => _activeTagData.selectedTags;
+  set selectedTags(List<String> value) => _activeTagData.selectedTags = value;
+
+  List<PhotoItem> photosForProject(String projectName) =>
+      photos.where((p) => p.project == projectName).toList(growable: false);
+
+  List<PhotoItem> get currentProjectPhotos => photosForProject(activeProject);
+
+  int tagTemplateCountForProject(String projectName) =>
+      _projectTagData[projectName]?.tagTemplates.length ?? 1;
+
   bool watermarkEnabled = true;
   bool gridEnabled = false;
   String cameraAspectRatio = 'full'; // 'full' | '4:3' | '16:9' | '1:1'
@@ -53,29 +67,18 @@ class AppState extends ChangeNotifier {
     return '${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} $hh:$mm';
   }
 
+  String _nextUniqueTemplateKey(String prefix) {
+    final base = '${prefix}_${DateTime.now().millisecondsSinceEpoch}';
+    if (!tagTemplates.containsKey(base)) return base;
+    String candidate;
+    do {
+      candidate = '${base}_${++_idCounter}';
+    } while (tagTemplates.containsKey(candidate));
+    return candidate;
+  }
+
   void _syncSelectedTagsWithCurrentTemplate({bool autoPickFirst = false}) {
-    final tpl = currentTags;
-    if (tpl == null) {
-      selectedTags = [];
-      return;
-    }
-
-    final count = tpl.levelCount;
-    final next = List<String>.generate(
-      count,
-      (i) => i < selectedTags.length ? selectedTags[i] : '',
-    );
-
-    for (int i = 0; i < count; i++) {
-      final validOpts = tpl.getOptionsForLevel(i, next);
-      if (next[i].isNotEmpty && !validOpts.contains(next[i])) {
-        next[i] = '';
-      }
-      if (autoPickFirst && next[i].isEmpty && validOpts.isNotEmpty) {
-        next[i] = validOpts.first;
-      }
-    }
-    selectedTags = next;
+    _activeTagData.syncSelectedTags(autoPickFirst: autoPickFirst);
   }
 
   Future<void> load() async {
@@ -100,30 +103,31 @@ class AppState extends ChangeNotifier {
         if (list.length == 4) toolOrder = list;
       }
 
-      if (data['tagTemplates'] is Map) {
-        final rawMap = Map<String, dynamic>.from(data['tagTemplates'] as Map);
-        final parsed = <String, TagTemplate>{};
+      if (data['projectTagData'] is Map) {
+        _projectTagData.clear();
+        final rawMap = Map<String, dynamic>.from(data['projectTagData'] as Map);
         for (final entry in rawMap.entries) {
-          if (entry.value is Map) {
-            try {
-              parsed[entry.key] = TagTemplate.fromJson(Map<String, dynamic>.from(entry.value as Map));
-            } catch (_) {}
+          final projectKey = entry.key.trim();
+          if (projectKey.isEmpty || entry.value is! Map) continue;
+          _projectTagData[projectKey] = ProjectTagData.fromJson(
+            Map<String, dynamic>.from(entry.value as Map),
+          );
+        }
+      } else {
+        _projectTagData.clear();
+        final hasLegacyTags = data.containsKey('tagTemplates') ||
+            data.containsKey('activeTemplateKey') ||
+            data.containsKey('selectedTags');
+        if (hasLegacyTags) {
+          final legacy = ProjectTagData.fromJson(data);
+          for (final p in projects) {
+            _projectTagData[p] = legacy.deepCopy(preserveSelection: p == activeProject)
+              ..syncSelectedTags();
           }
         }
-        tagTemplates = parsed;
       }
-
-      if (data.containsKey('activeTemplateKey')) {
-        final key = data['activeTemplateKey']?.toString();
-        activeTemplateKey = (key != null && tagTemplates.containsKey(key))
-            ? key
-            : (tagTemplates.isNotEmpty ? tagTemplates.keys.first : null);
-      } else if (activeTemplateKey != null && !tagTemplates.containsKey(activeTemplateKey)) {
-        activeTemplateKey = tagTemplates.isNotEmpty ? tagTemplates.keys.first : null;
-      }
-
-      if (data['selectedTags'] is List) {
-        selectedTags = (data['selectedTags'] as List).map((e) => e.toString()).toList();
+      for (final p in projects) {
+        _tagDataFor(p);
       }
       _syncSelectedTagsWithCurrentTemplate();
 
@@ -143,7 +147,10 @@ class AppState extends ChangeNotifier {
         files = (data['files'] as List).map((e) => ManagedFile.fromJson(Map<String, dynamic>.from(e as Map))).toList();
       }
       if (data['photos'] is List) {
-        photos = (data['photos'] as List).map((e) => PhotoItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        photos = (data['photos'] as List).map((e) {
+          final item = PhotoItem.fromJson(Map<String, dynamic>.from(e as Map));
+          return item.project.trim().isEmpty ? item.copyWith(project: projects.first) : item;
+        }).toList();
       }
       if (data['lanDevices'] is List) {
         lanDevices = (data['lanDevices'] as List)
@@ -171,9 +178,7 @@ class AppState extends ChangeNotifier {
         'activeProject': activeProject,
         'projects': projects,
         'toolOrder': toolOrder,
-        'activeTemplateKey': activeTemplateKey,
-        'tagTemplates': tagTemplates.map((k, v) => MapEntry(k, v.toJson())),
-        'selectedTags': selectedTags,
+        'projectTagData': _projectTagData.map((k, v) => MapEntry(k, v.toJson())),
         'watermarkEnabled': watermarkEnabled,
         'gridEnabled': gridEnabled,
         'cameraAspectRatio': cameraAspectRatio,
@@ -191,6 +196,8 @@ class AppState extends ChangeNotifier {
   void switchProject(String name) {
     if (!projects.contains(name)) return;
     activeProject = name;
+    _tagDataFor(name);
+    _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
   }
@@ -200,6 +207,8 @@ class AppState extends ChangeNotifier {
     if (clean.isEmpty) return;
     if (!projects.contains(clean)) projects.add(clean);
     activeProject = clean;
+    _tagDataFor(clean);
+    _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
   }
@@ -213,6 +222,10 @@ class AppState extends ChangeNotifier {
     if (activeProject == oldName) {
       activeProject = clean;
     }
+    final movedTags = _projectTagData.remove(oldName);
+    if (movedTags != null) {
+      _projectTagData[clean] = movedTags;
+    }
     for (final f in files) {
       if (f.project == oldName) f.project = clean;
     }
@@ -221,6 +234,8 @@ class AppState extends ChangeNotifier {
         photos[i] = photos[i].copyWith(project: clean);
       }
     }
+    _tagDataFor(activeProject);
+    _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
     return true;
@@ -233,6 +248,8 @@ class AppState extends ChangeNotifier {
     if (activeProject == name) {
       activeProject = projects.first;
     }
+    _tagDataFor(activeProject);
+    _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
     save();
     return true;
@@ -488,7 +505,7 @@ class AppState extends ChangeNotifier {
     final cleanName = name.trim().isEmpty ? '自定义模板' : name.trim();
     final validNames = levelNames.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     final finalNames = validNames.isNotEmpty ? validNames : ['区域'];
-    final key = 'tpl_${DateTime.now().millisecondsSinceEpoch}';
+    final key = _nextUniqueTemplateKey('tpl');
     tagTemplates[key] = TagTemplate(
       name: cleanName,
       levels: finalNames.map((n) => TagLevel(name: n, shared: false)).toList(),
@@ -528,7 +545,7 @@ class AppState extends ChangeNotifier {
   String importTagTemplateJson(String rawJson) {
     final parsed = jsonDecode(rawJson) as Map<String, dynamic>;
     final tpl = TagTemplate.fromJson(parsed);
-    final key = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    final key = _nextUniqueTemplateKey('custom');
     tagTemplates[key] = tpl.deepCopy();
     activeTemplateKey = key;
     selectedTags = [];
@@ -546,7 +563,7 @@ class AppState extends ChangeNotifier {
     photos.insert(
       0,
       PhotoItem(
-        id: 'p-${now.millisecondsSinceEpoch}',
+        id: 'p-${now.millisecondsSinceEpoch}-${++_idCounter}',
         project: activeProject,
         tags: List<String>.from(selectedTags),
         timestamp: hhmm,
