@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'state/app_state.dart';
+import 'theme/sketch_theme.dart';
+import 'widgets/sketch_widgets.dart';
 import 'screens/home_screen.dart';
 import 'screens/settings_screen.dart';
 
@@ -31,88 +33,84 @@ class _FieldKitAppState extends State<FieldKitApp> {
       animation: appState,
       builder: (context, _) {
         return MaterialApp(
-          title: '工勘 · 实施工具箱',
+          title: '小华实施',
           debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            useMaterial3: true,
-            scaffoldBackgroundColor: const Color(0xFFF7F8FA),
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF18181B),
-              onPrimary: Colors.white,
-              surface: Colors.white,
-              onSurface: Color(0xFF18181B),
-              outline: Color(0xFFD4D4D8),
-            ),
-            appBarTheme: const AppBarTheme(
-              backgroundColor: Color(0xFFF7F8FA),
-              foregroundColor: Color(0xFF18181B),
-              elevation: 0,
-              scrolledUnderElevation: 0,
-            ),
-          ),
+          theme: buildSketchThemeData(),
           home: !appState.isLoaded
               ? const Scaffold(
-                  body: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(strokeWidth: 2.5),
-                        SizedBox(height: 12),
-                        Text('正在加载现场数据...', style: TextStyle(fontSize: 13, color: Color(0xFF52525B))),
-                      ],
+                  body: SketchPaperBackground(
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CompanyLogoBadge(size: 56),
+                          SizedBox(height: 18),
+                          NestedSquareLoader(size: 36, strokeWidth: 2.6),
+                          SizedBox(height: 14),
+                          Text(
+                            '小华实施 · 正在加载现场数据...',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: SketchColors.ink),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )
               : Scaffold(
-                  body: Column(
-                    children: [
-                      if (appState.lastPersistenceError != null)
-                        Material(
-                          color: const Color(0xFFFEF2F2),
-                          child: SafeArea(
-                            bottom: false,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.warning_amber_rounded, size: 16, color: Color(0xFFB91C1C)),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      appState.lastPersistenceError!,
-                                      style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+                  body: SketchPaperBackground(
+                    child: Column(
+                      children: [
+                        if (appState.lastPersistenceError != null)
+                          Material(
+                            color: SketchColors.dangerSoft,
+                            child: SafeArea(
+                              bottom: false,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.warning_amber_rounded, size: 16, color: SketchColors.danger),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        appState.lastPersistenceError!,
+                                        style: const TextStyle(fontSize: 12, color: SketchColors.danger),
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
+                        Expanded(
+                          child: _tabIndex == 0
+                              ? HomeScreen(appState: appState)
+                              : SettingsScreen(appState: appState),
                         ),
-                      Expanded(
-                        child: _tabIndex == 0
-                            ? HomeScreen(appState: appState)
-                            : SettingsScreen(appState: appState),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                  bottomNavigationBar: NavigationBar(
-                    selectedIndex: _tabIndex,
-                    backgroundColor: Colors.white,
-                    indicatorColor: const Color(0xFFF4F4F5),
-                    height: 64,
-                    onDestinationSelected: (i) => setState(() => _tabIndex = i),
-                    destinations: const [
-                      NavigationDestination(
-                        icon: Icon(Icons.grid_view_outlined),
-                        selectedIcon: Icon(Icons.grid_view_rounded),
-                        label: '工具箱',
-                      ),
-                      NavigationDestination(
-                        icon: Icon(Icons.tune_outlined),
-                        selectedIcon: Icon(Icons.tune_rounded),
-                        label: '设置',
-                      ),
-                    ],
+                  bottomNavigationBar: Container(
+                    decoration: const BoxDecoration(
+                      border: Border(top: BorderSide(color: SketchColors.stroke, width: 1.4)),
+                    ),
+                    child: NavigationBar(
+                      selectedIndex: _tabIndex,
+                      height: 64,
+                      onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                      destinations: const [
+                        NavigationDestination(
+                          icon: Icon(Icons.grid_view_outlined),
+                          selectedIcon: Icon(Icons.grid_view_rounded),
+                          label: '工具箱',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.tune_outlined),
+                          selectedIcon: Icon(Icons.tune_rounded),
+                          label: '设置',
+                        ),
+                      ],
+                    ),
                   ),
                 ),
         );

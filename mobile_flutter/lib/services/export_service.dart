@@ -95,7 +95,7 @@ class ExportService {
     final now = DateTime.now();
     final stamp =
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
-    final file = File('${dir.path}/FieldKit_全量备份_$stamp.json');
+    final file = File('${dir.path}/小华实施_全量备份_$stamp.json');
     await file.writeAsString(backupJson);
     return file;
   }

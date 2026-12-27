@@ -6,7 +6,7 @@ import '../models/models.dart';
 
 class AppState extends ChangeNotifier {
   static const _storageKey = 'fieldkit_state_v2';
-  static const String appVersion = '0.1.3';
+  static const String appVersion = '0.1.4';
 
   bool isLoaded = false;
   String? lastPersistenceError;
@@ -16,7 +16,7 @@ class AppState extends ChangeNotifier {
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
 
   // User-configurable settings
-  String deviceName = 'Android 现场端';
+  String deviceName = '小华手机端';
   int lanDefaultPort = 8765;
   int photoJpegQuality = 85;
   bool watermarkShowTime = true;

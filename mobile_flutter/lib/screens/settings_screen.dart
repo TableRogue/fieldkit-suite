@@ -7,6 +7,8 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 import '../services/export_service.dart';
 import '../services/file_storage_service.dart';
 import '../state/app_state.dart';
+import '../theme/sketch_theme.dart';
+import '../widgets/sketch_widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
   final AppState appState;
@@ -21,6 +23,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final ExportService _exportService = ExportService();
   StorageSummary? _storage;
   bool _loadingStorage = false;
+  bool _clearingExports = false;
+  bool _exportingBackup = false;
+  bool _importingBackup = false;
 
   @override
   void initState() {
@@ -49,8 +54,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _switchProjectSheet() async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: SketchColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -58,12 +63,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('切换当前项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              const Text('切换当前项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: SketchColors.ink)),
               const SizedBox(height: 10),
               for (final p in widget.appState.projects)
                 ListTile(
-                  title: Text(p),
-                  trailing: p == widget.appState.activeProject ? const Icon(Icons.check, size: 18) : null,
+                  title: Text(p, overflow: TextOverflow.ellipsis),
+                  trailing: p == widget.appState.activeProject ? const Icon(Icons.check, size: 18, color: SketchColors.lan) : null,
                   onTap: () {
                     widget.appState.switchProject(p);
                     Navigator.pop(ctx);
@@ -81,7 +86,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('本机设备名称', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('本机设备名称', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -107,7 +112,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('局域网默认端口', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('局域网默认端口', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -139,7 +144,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('自定义水印附注', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('自定义水印附注', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -161,25 +166,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _exportBackup() async {
+    if (_exportingBackup) return;
+    setState(() => _exportingBackup = true);
     try {
       final jsonStr = widget.appState.exportFullBackupJson();
       final f = await _exportService.exportFullBackupFile(jsonStr);
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(f.path)], text: 'FieldKit 全量配置与记录备份'),
+        ShareParams(files: [XFile(f.path)], text: '小华实施 全量配置与记录备份'),
       );
       await _refreshStorage();
     } catch (e) {
       _toast('导出备份失败：$e');
+    } finally {
+      if (mounted) setState(() => _exportingBackup = false);
     }
   }
 
   Future<void> _importBackup() async {
+    if (_importingBackup) return;
     final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['json']);
     if (picked == null || picked.path == null) return;
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('从备份恢复数据', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('从备份恢复数据', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: Text('将从「${picked.name}」恢复项目、标签模板、便签、文件目录及设备配置，并覆盖当前配置，是否继续？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
@@ -188,209 +199,290 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok != true) return;
+    setState(() => _importingBackup = true);
     try {
       final raw = await File(picked.path!).readAsString();
       widget.appState.importFullBackupJson(raw);
       _toast('已成功恢复备份数据');
     } catch (e) {
       _toast('恢复失败：$e');
+    } finally {
+      if (mounted) setState(() => _importingBackup = false);
     }
   }
 
   Future<void> _clearExports() async {
-    final count = await FileStorageService.clearTemporaryExports();
-    await _refreshStorage();
-    _toast(count > 0 ? '已清理 $count 个临时导出文件' : '暂无可清理的临时导出文件');
+    if (_clearingExports) return;
+    setState(() => _clearingExports = true);
+    try {
+      final count = await FileStorageService.clearTemporaryExports();
+      await _refreshStorage();
+      _toast(count > 0 ? '已清理 $count 个临时导出文件' : '暂无可清理的临时导出文件');
+    } finally {
+      if (mounted) setState(() => _clearingExports = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final st = widget.appState;
-    return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 12),
-            child: Text('设置', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-          ),
-
-          // Section 1: Project & LAN
-          _sectionTitle('项目与局域网'),
-          _card([
-            ListTile(
-              title: const Text('当前项目', style: TextStyle(fontSize: 14)),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
+    return SketchPaperBackground(
+      child: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          children: [
+            // Branded Header
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Row(
                 children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 160),
-                    child: Text(
-                      st.activeProject,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, color: Color(0xFF52525B)),
+                  const CompanyLogoBadge(size: 40),
+                  const SizedBox(width: 11),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '小华实施',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: SketchColors.ink),
+                        ),
+                        Text(
+                          '设置与本机工程偏好',
+                          style: TextStyle(fontSize: 11.5, color: SketchColors.muted),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right, size: 18, color: Color(0xFF71717A)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: SketchColors.lanSoft,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: SketchColors.lan, width: 1.2),
+                    ),
+                    child: const Text(
+                      'v${AppState.appVersion}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'monospace',
+                        color: SketchColors.lan,
+                      ),
+                    ),
+                  ),
                 ],
               ),
-              onTap: _switchProjectSheet,
             ),
-            const Divider(height: 1),
-            ListTile(
-              title: const Text('本机设备名称', style: TextStyle(fontSize: 14)),
-              subtitle: const Text('局域网收发时作为发送者显示', style: TextStyle(fontSize: 11, color: Color(0xFF52525B))),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(st.deviceName, style: const TextStyle(fontSize: 13, color: Color(0xFF52525B))),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right, size: 18, color: Color(0xFF71717A)),
-                ],
-              ),
-              onTap: _editDeviceName,
-            ),
-            const Divider(height: 1),
-            ListTile(
-              title: const Text('局域网默认端口', style: TextStyle(fontSize: 14)),
-              subtitle: const Text('UDP 发现端口固定为 8766 / 8767', style: TextStyle(fontSize: 11, color: Color(0xFF52525B))),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('${st.lanDefaultPort}', style: const TextStyle(fontSize: 13, color: Color(0xFF52525B))),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right, size: 18, color: Color(0xFF71717A)),
-                ],
-              ),
-              onTap: _editLanPort,
-            ),
-          ]),
-          const SizedBox(height: 16),
 
-          // Section 2: Camera & Watermark
-          _sectionTitle('拍照与水印'),
-          _card([
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('JPEG 压缩画质', style: TextStyle(fontSize: 14)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
+            // Section 1: Project & LAN
+            _sectionTitle('项目与局域网', SketchColors.lan),
+            _card(
+              accent: SketchColors.lan,
+              children: [
+                ListTile(
+                  title: const Text('当前项目', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final (q, label) in const [(75, '省空间 75%'), (85, '均衡 85%'), (95, '高清 95%')])
-                        ChoiceChip(
-                          label: Text(
-                            label,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: st.photoJpegQuality == q ? Colors.white : const Color(0xFF3F3F46),
-                            ),
-                          ),
-                          selected: st.photoJpegQuality == q,
-                          selectedColor: const Color(0xFF18181B),
-                          backgroundColor: const Color(0xFFF4F4F5),
-                          showCheckmark: false,
-                          onSelected: (_) => st.updateSettings(photoJpegQuality: q),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(
+                          st.activeProject,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, color: SketchColors.muted),
                         ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right, size: 18, color: SketchColors.muted),
                     ],
                   ),
-                ],
-              ),
+                  onTap: _switchProjectSheet,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  title: const Text('本机设备名称', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('局域网收发时作为发送者显示', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(st.deviceName, style: const TextStyle(fontSize: 13, color: SketchColors.muted)),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right, size: 18, color: SketchColors.muted),
+                    ],
+                  ),
+                  onTap: _editDeviceName,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  title: const Text('局域网默认端口', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('UDP 发现端口固定为 8766 / 8767', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('${st.lanDefaultPort}', style: const TextStyle(fontSize: 13, color: SketchColors.muted, fontFamily: 'monospace')),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right, size: 18, color: SketchColors.muted),
+                    ],
+                  ),
+                  onTap: _editLanPort,
+                ),
+              ],
             ),
-            const Divider(height: 1),
-            SwitchListTile(
-              title: const Text('水印包含拍摄日期与时间', style: TextStyle(fontSize: 14)),
-              subtitle: const Text('开启水印拍照时自动烧录到照片左下角', style: TextStyle(fontSize: 11, color: Color(0xFF52525B))),
-              value: st.watermarkShowTime,
-              onChanged: (v) => st.updateSettings(watermarkShowTime: v),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              title: const Text('自定义水印附注', style: TextStyle(fontSize: 14)),
-              subtitle: Text(
-                st.watermarkCustomText.isEmpty ? '未设置（点击可添加实施人/公司信息）' : st.watermarkCustomText,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
-              ),
-              trailing: const Icon(Icons.chevron_right, size: 18, color: Color(0xFF71717A)),
-              onTap: _editWatermarkCustomText,
-            ),
-          ]),
-          const SizedBox(height: 16),
+            const SizedBox(height: 16),
 
-          // Section 3: Storage & Backup
-          _sectionTitle('存储空间与数据备份'),
-          _card([
-            ListTile(
-              title: const Text('本地存储占用', style: TextStyle(fontSize: 14)),
-              subtitle: _storage == null
-                  ? Text(_loadingStorage ? '正在统计...' : '点击刷新统计', style: const TextStyle(fontSize: 12))
-                  : Text(
-                      '照片 ${FileStorageService.formatBytes(_storage!.photoBytes)} (${_storage!.photoFiles}) · '
-                      '文件 ${FileStorageService.formatBytes(_storage!.managedBytes + _storage!.lanDownloadBytes)} · '
-                      '导出包 ${FileStorageService.formatBytes(_storage!.exportBytes)}',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
-                    ),
-              trailing: IconButton(
-                tooltip: '刷新空间统计',
-                icon: const Icon(Icons.refresh, size: 18),
-                onPressed: _refreshStorage,
-              ),
+            // Section 2: Camera & Watermark
+            _sectionTitle('拍照与水印', SketchColors.photo),
+            _card(
+              accent: SketchColors.photo,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('JPEG 压缩画质', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final (q, label) in const [(75, '省空间 75%'), (85, '均衡 85%'), (95, '高清 95%')])
+                            ChoiceChip(
+                              label: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: st.photoJpegQuality == q ? Colors.white : SketchColors.ink,
+                                ),
+                              ),
+                              selected: st.photoJpegQuality == q,
+                              selectedColor: SketchColors.photo,
+                              backgroundColor: SketchColors.paper,
+                              side: BorderSide(
+                                color: st.photoJpegQuality == q ? SketchColors.photo : SketchColors.softLine,
+                                width: 1.2,
+                              ),
+                              showCheckmark: false,
+                              onSelected: (_) => st.updateSettings(photoJpegQuality: q),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  title: const Text('水印包含拍摄日期与时间', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('开启水印拍照时自动烧录到照片左下角', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  value: st.watermarkShowTime,
+                  onChanged: (v) => st.updateSettings(watermarkShowTime: v),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  title: const Text('自定义水印附注', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    st.watermarkCustomText.isEmpty ? '未设置（点击可添加实施人/公司信息）' : st.watermarkCustomText,
+                    style: const TextStyle(fontSize: 12, color: SketchColors.muted),
+                  ),
+                  trailing: const Icon(Icons.chevron_right, size: 18, color: SketchColors.muted),
+                  onTap: _editWatermarkCustomText,
+                ),
+              ],
             ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.cleaning_services_outlined, size: 20),
-              title: const Text('清理临时导出包 (.zip / .json)', style: TextStyle(fontSize: 14)),
-              subtitle: const Text('不会影响已归档照片与文件管理数据', style: TextStyle(fontSize: 11, color: Color(0xFF52525B))),
-              onTap: _clearExports,
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.backup_outlined, size: 20),
-              title: const Text('导出全量数据备份 (.json)', style: TextStyle(fontSize: 14)),
-              subtitle: const Text('包含项目、树状标签模板、便签与设备清单', style: TextStyle(fontSize: 11, color: Color(0xFF52525B))),
-              onTap: _exportBackup,
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.restore_outlined, size: 20),
-              title: const Text('从备份文件恢复', style: TextStyle(fontSize: 14)),
-              onTap: _importBackup,
-            ),
-          ]),
-          const SizedBox(height: 16),
+            const SizedBox(height: 16),
 
-          // Section 4: About
-          _sectionTitle('关于'),
-          _card([
-            const ListTile(
-              title: Text('版本', style: TextStyle(fontSize: 14)),
-              trailing: Text('v${AppState.appVersion}', style: TextStyle(fontSize: 13, color: Color(0xFF52525B))),
+            // Section 3: Storage & Backup
+            _sectionTitle('存储空间与数据备份', SketchColors.notes),
+            _card(
+              accent: SketchColors.notes,
+              children: [
+                ListTile(
+                  title: const Text('本地存储占用', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: _storage == null
+                      ? Text(_loadingStorage ? '正在统计...' : '点击刷新统计', style: const TextStyle(fontSize: 12, color: SketchColors.muted))
+                      : Text(
+                          '照片 ${FileStorageService.formatBytes(_storage!.photoBytes)} (${_storage!.photoFiles}) · '
+                          '文件 ${FileStorageService.formatBytes(_storage!.managedBytes + _storage!.lanDownloadBytes)} · '
+                          '导出包 ${FileStorageService.formatBytes(_storage!.exportBytes)}',
+                          style: const TextStyle(fontSize: 12, color: SketchColors.muted),
+                        ),
+                  trailing: IconButton(
+                    tooltip: '刷新空间统计',
+                    icon: _loadingStorage
+                        ? const NestedSquareLoader(size: 18, strokeWidth: 2.0)
+                        : const Icon(Icons.refresh, size: 18, color: SketchColors.lan),
+                    onPressed: _loadingStorage ? null : _refreshStorage,
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.cleaning_services_outlined, size: 20, color: SketchColors.notes),
+                  title: const Text('清理临时导出包 (.zip / .json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('不会影响已归档照片与文件管理数据', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  trailing: _clearingExports ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
+                  onTap: _clearingExports ? null : _clearExports,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.backup_outlined, size: 20, color: SketchColors.lan),
+                  title: const Text('导出全量数据备份 (.json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('包含项目、树状标签模板、便签与设备清单', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  trailing: _exportingBackup ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
+                  onTap: _exportingBackup ? null : _exportBackup,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.restore_outlined, size: 20, color: SketchColors.photo),
+                  title: const Text('从备份文件恢复', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  trailing: _importingBackup ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
+                  onTap: _importingBackup ? null : _importBackup,
+                ),
+              ],
             ),
-          ]),
+            const SizedBox(height: 16),
+
+            // Section 4: About
+            _sectionTitle('关于', SketchColors.files),
+            _card(
+              accent: SketchColors.files,
+              children: const [
+                ListTile(
+                  title: Text('应用名称', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  trailing: Text('小华实施', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: SketchColors.ink)),
+                ),
+                Divider(height: 1),
+                ListTile(
+                  title: Text('版本', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  trailing: Text('v${AppState.appVersion}', style: TextStyle(fontSize: 13, color: SketchColors.muted, fontFamily: 'monospace')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String title, Color dotColor) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: dotColor, borderRadius: BorderRadius.circular(2)),
+          ),
+          const SizedBox(width: 7),
+          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: SketchColors.muted)),
         ],
       ),
     );
   }
 
-  Widget _sectionTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF52525B))),
-    );
-  }
-
-  Widget _card(List<Widget> children) {
-    return Material(
-      color: Colors.white,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: Color(0xFFE4E4E7)),
-      ),
+  Widget _card({required List<Widget> children, Color? accent}) {
+    return SketchCard(
+      accentStripeColor: accent,
       child: Column(children: children),
     );
   }

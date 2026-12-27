@@ -20,6 +20,8 @@ import 'package:fieldkit_toolbox/services/file_storage_service.dart';
 import 'package:fieldkit_toolbox/services/lan_service.dart';
 import 'package:fieldkit_toolbox/services/photo_crop_service.dart';
 import 'package:fieldkit_toolbox/state/app_state.dart';
+import 'package:fieldkit_toolbox/theme/sketch_theme.dart';
+import 'package:fieldkit_toolbox/widgets/sketch_widgets.dart';
 
 class _RealHttpOverrides extends HttpOverrides {}
 
@@ -333,12 +335,13 @@ void main() {
     st.addNote(title: '机房账号', body: 'admin / FieldKit#2026', isTodo: true);
     st.addPhoto(tagsOverride: ['一楼', '核心机房']);
 
-    // 1. HomeScreen handles very long project name without RenderFlex overflow
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: HomeScreen(appState: st))));
+    // 1. HomeScreen handles very long project name without RenderFlex overflow and shows 小华实施 brand
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: Scaffold(body: HomeScreen(appState: st))));
+    expect(find.text('小华实施 · 现场手记'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // 2. NotesScreen opens edit sheet on tap and shows delete confirmation dialog
-    await tester.pumpWidget(MaterialApp(home: NotesScreen(appState: st)));
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: NotesScreen(appState: st)));
     expect(find.text('机房账号'), findsOneWidget);
     await tester.tap(find.text('机房账号'));
     await tester.pumpAndSettle();
@@ -353,16 +356,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(st.notes.length, 1);
 
-    // 3. SettingsScreen renders interactive controls without overflow
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SettingsScreen(appState: st))));
-    await tester.pumpAndSettle();
+    // 3. SettingsScreen renders interactive controls and Loader 4 during storage scan without overflow
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: Scaffold(body: SettingsScreen(appState: st))));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('小华实施'), findsWidgets);
     expect(find.text('本机设备名称'), findsOneWidget);
     expect(find.text('局域网默认端口'), findsOneWidget);
     expect(find.text('JPEG 压缩画质'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // 4. PhotoModuleScreen archive view switcher (list / grid / tree) and Export LAN buttons
-    await tester.pumpWidget(MaterialApp(home: PhotoModuleScreen(appState: st, initialTab: 1)));
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: PhotoModuleScreen(appState: st, initialTab: 1)));
     expect(find.text('列表'), findsOneWidget);
     expect(find.text('网格'), findsOneWidget);
     expect(find.text('目录'), findsOneWidget);
@@ -371,14 +376,14 @@ void main() {
     expect(find.text('一楼 / 核心机房'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    await tester.pumpWidget(MaterialApp(home: PhotoModuleScreen(key: const ValueKey('exp2'), appState: st, initialTab: 3)));
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: PhotoModuleScreen(key: const ValueKey('exp2'), appState: st, initialTab: 3)));
     expect(find.text('打包并通过局域网发送至电脑'), findsOneWidget);
     expect(find.text('打包并存入文件管理'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // 5. FilesScreen detail screen shows LAN send, share, and delete confirmation
     final managed = st.addManagedFile(name: '拓扑图.pdf', project: st.activeProject, size: '240 KB');
-    await tester.pumpWidget(MaterialApp(home: FileVersionDetailScreen(appState: st, fileId: managed.id)));
+    await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: FileVersionDetailScreen(appState: st, fileId: managed.id)));
     expect(find.text('局域网发送 HEAD'), findsOneWidget);
     expect(find.text('打开 / 分享'), findsOneWidget);
     await tester.tap(find.byTooltip('删除文件'));
@@ -387,5 +392,47 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(st.files.length, 1);
+  });
+
+  testWidgets('Theme A Warm Sketchbook components and NestedSquareLoader animate cleanly', (tester) async {
+    final theme = buildSketchThemeData();
+    expect(theme.scaffoldBackgroundColor, SketchColors.paper);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: const Scaffold(
+          body: SketchPaperBackground(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CompanyLogoBadge(size: 48),
+                  SizedBox(height: 12),
+                  NestedSquareLoader(size: 32),
+                  SizedBox(height: 12),
+                  SketchLoadingBanner(label: '正在同步现场数据...', progress: 0.65),
+                  SizedBox(height: 12),
+                  SketchCard(
+                    accentStripeColor: SketchColors.photo,
+                    child: ListTile(title: Text('彩铅素描卡片')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Advance several frames to verify continuous NestedSquareLoader CustomPainter animation
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump(const Duration(milliseconds: 1100));
+
+    expect(find.text('正在同步现场数据...'), findsOneWidget);
+    expect(find.text('65%'), findsOneWidget);
+    expect(find.text('彩铅素描卡片'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

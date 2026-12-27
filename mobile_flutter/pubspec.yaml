@@ -1,7 +1,7 @@
 name: fieldkit_toolbox
-description: 工勘 · 实施工具箱 (Android)
+description: 小华实施 · 现场工程工具箱 (Android)
 publish_to: 'none'
-version: 0.1.3+13
+version: 0.1.4+14
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -26,3 +26,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/app_icon.png

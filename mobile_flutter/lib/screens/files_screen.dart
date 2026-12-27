@@ -8,6 +8,8 @@ import '../models/models.dart';
 import '../services/file_storage_service.dart';
 import '../services/lan_service.dart';
 import '../state/app_state.dart';
+import '../theme/sketch_theme.dart';
+import '../widgets/sketch_widgets.dart';
 import 'lan_screen.dart';
 
 class FilesScreen extends StatefulWidget {
@@ -33,6 +35,8 @@ class _FilesScreenState extends State<FilesScreen> {
   late String _projectFilter = widget.appState.activeProject;
   late bool _multiOnly = widget.multiVersionOnly;
   String _searchQuery = '';
+  bool _importingFiles = false;
+  String? _importStatus;
   final TextEditingController _searchCtrl = TextEditingController();
 
   @override
@@ -57,6 +61,7 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   Future<void> _importNewFiles() async {
+    if (_importingFiles) return;
     final pickedList = await FilePicker.pickFiles();
     if (pickedList.isEmpty) return;
 
@@ -65,70 +70,95 @@ class _FilesScreenState extends State<FilesScreen> {
         ? widget.appState.activeProject
         : _projectFilter;
 
+    setState(() {
+      _importingFiles = true;
+      _importStatus = '正在导入 ${pickedList.length} 个文件至持久存储...';
+    });
+
     int importedCount = 0;
-    for (final picked in pickedList) {
-      if (picked.path == null) continue;
-      final src = File(picked.path!);
-      if (!await src.exists()) continue;
+    try {
+      for (int i = 0; i < pickedList.length; i++) {
+        final picked = pickedList[i];
+        if (picked.path == null) continue;
+        final src = File(picked.path!);
+        if (!await src.exists()) continue;
 
-      final copied = await FileStorageService.copyToManagedStorage(src, picked.name);
-      final bytes = await copied.length();
-      final sizeText = FileStorageService.formatBytes(bytes);
+        if (mounted) {
+          setState(() {
+            _importStatus = '正在导入 (${i + 1}/${pickedList.length})：${picked.name}';
+          });
+        }
 
-      final existing = widget.appState.findManagedFileByName(
-        picked.name,
-        project: targetProject,
-        isGlobal: isGlobalTarget,
-      );
+        final copied = await FileStorageService.copyToManagedStorage(src, picked.name);
+        final bytes = await copied.length();
+        final sizeText = FileStorageService.formatBytes(bytes);
 
-      if (existing != null && mounted) {
-        final action = await showDialog<String>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('发现同名文件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            content: Text(
-              '「${picked.name}」已存在于${existing.isGlobal ? '全局文件' : '项目「${existing.project}」'}（当前 ${existing.currentVersion}），希望如何处理？',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('跳过')),
-              OutlinedButton(onPressed: () => Navigator.pop(ctx, 'new'), child: const Text('另存为新文件')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, 'commit'), child: const Text('提交为新版本')),
-            ],
-          ),
+        final existing = widget.appState.findManagedFileByName(
+          picked.name,
+          project: targetProject,
+          isGlobal: isGlobalTarget,
         );
-        if (action == 'cancel' || action == null) {
-          try {
-            await copied.delete();
-          } catch (_) {}
-          continue;
-        }
-        if (action == 'commit') {
-          final nextVer = widget.appState.suggestNextVersion(existing);
-          widget.appState.commitNewVersion(
-            existing.id,
-            ver: nextVer,
-            note: '从本机导入更新',
-            size: sizeText,
-            localPath: copied.path,
+
+        if (existing != null && mounted) {
+          final action = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('发现同名文件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              content: Text(
+                '「${picked.name}」已存在于${existing.isGlobal ? '全局文件' : '项目「${existing.project}」'}（当前 ${existing.currentVersion}），希望如何处理？',
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('跳过')),
+                OutlinedButton(onPressed: () => Navigator.pop(ctx, 'new'), child: const Text('另存为新文件')),
+                FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: SketchColors.files),
+                  onPressed: () => Navigator.pop(ctx, 'commit'),
+                  child: const Text('提交为新版本'),
+                ),
+              ],
+            ),
           );
-          importedCount++;
-          continue;
+          if (action == 'cancel' || action == null) {
+            try {
+              await copied.delete();
+            } catch (_) {}
+            continue;
+          }
+          if (action == 'commit') {
+            final nextVer = widget.appState.suggestNextVersion(existing);
+            widget.appState.commitNewVersion(
+              existing.id,
+              ver: nextVer,
+              note: '从本机导入更新',
+              size: sizeText,
+              localPath: copied.path,
+            );
+            importedCount++;
+            continue;
+          }
         }
+
+        widget.appState.addManagedFile(
+          name: picked.name,
+          project: targetProject,
+          isGlobal: isGlobalTarget,
+          size: sizeText,
+          note: '从本机导入',
+          localPath: copied.path,
+        );
+        importedCount++;
       }
 
-      widget.appState.addManagedFile(
-        name: picked.name,
-        project: targetProject,
-        isGlobal: isGlobalTarget,
-        size: sizeText,
-        note: '从本机导入',
-        localPath: copied.path,
-      );
-      importedCount++;
-    }
-
-    if (importedCount > 0) {
-      _toast(importedCount == 1 ? '已导入文件至持久存储' : '已导入 $importedCount 个文件');
+      if (importedCount > 0) {
+        _toast(importedCount == 1 ? '已导入文件至持久存储' : '已导入 $importedCount 个文件');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importingFiles = false;
+          _importStatus = null;
+        });
+      }
     }
   }
 
@@ -186,106 +216,120 @@ class _FilesScreenState extends State<FilesScreen> {
             actions: [
               IconButton(
                 tooltip: '导入本机文件（支持多选）',
-                icon: const Icon(Icons.add),
-                onPressed: _importNewFiles,
+                icon: _importingFiles
+                    ? const NestedSquareLoader(
+                        size: 18,
+                        outerColor: SketchColors.files,
+                        innerColor: SketchColors.notes,
+                        strokeWidth: 2.0,
+                      )
+                    : const Icon(Icons.add_circle_outline, color: SketchColors.files),
+                onPressed: _importingFiles ? null : _importNewFiles,
               ),
             ],
           ),
-          body: Column(
-            children: [
-              // Live Search Bar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                          )
-                        : null,
-                    hintText: '搜索文件名、格式、项目或版本备注...',
-                    filled: true,
-                    fillColor: Colors.white,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
+          body: SketchPaperBackground(
+            child: Column(
+              children: [
+                if (_importingFiles && _importStatus != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                    child: SketchLoadingBanner(
+                      label: _importStatus!,
+                      accentColor: SketchColors.files,
+                      fillColor: SketchColors.filesSoft,
                     ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
+                  ),
+
+                // Live Search Bar
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search, size: 18, color: SketchColors.muted),
+                      suffixIcon: _searchQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            )
+                          : null,
+                      hintText: '搜索文件名、格式、项目或版本备注...',
+                      isDense: true,
                     ),
                   ),
                 ),
-              ),
 
-              // Project / Global / All Filter Pills
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: Row(
-                  children: projTabs.map((key) {
-                    final active = effectiveFilter == key;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(
-                          _filterLabel(key),
-                          style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46)),
-                        ),
-                        selected: active,
-                        selectedColor: const Color(0xFF18181B),
-                        backgroundColor: Colors.white,
-                        showCheckmark: false,
-                        onSelected: (_) => setState(() => _projectFilter = key),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-
-              Expanded(
-                child: list.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              st.files.isEmpty ? '暂无文件，点击右上角 + 导入' : '暂无匹配文件',
-                              style: const TextStyle(color: Color(0xFF52525B), fontSize: 13),
+                // Project / Global / All Filter Pills
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Row(
+                    children: projTabs.map((key) {
+                      final active = effectiveFilter == key;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            _filterLabel(key),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: active ? Colors.white : SketchColors.ink,
                             ),
-                            if (allMatches.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              OutlinedButton(
-                                onPressed: () => setState(() => _projectFilter = _filterAll),
-                                child: Text('在全部项目中查看 ${allMatches.length} 个匹配结果'),
-                              ),
-                            ],
-                          ],
+                          ),
+                          selected: active,
+                          selectedColor: SketchColors.files,
+                          backgroundColor: SketchColors.surface,
+                          side: BorderSide(color: active ? SketchColors.files : SketchColors.softLine, width: 1.2),
+                          showCheckmark: false,
+                          onSelected: (_) => setState(() => _projectFilter = key),
                         ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        itemCount: list.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (context, i) => _FileCard(
-                          file: list[i],
-                          onOpen: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => FileVersionDetailScreen(appState: widget.appState, fileId: list[i].id),
+                      );
+                    }).toList(),
+                  ),
+                ),
+
+                Expanded(
+                  child: list.isEmpty
+                      ? SketchEmptyState(
+                          icon: Icons.account_tree_outlined,
+                          color: SketchColors.files,
+                          fillColor: SketchColors.filesSoft,
+                          message: st.files.isEmpty ? '暂无文件，点击右上角 + 导入' : '暂无匹配文件',
+                          action: allMatches.isNotEmpty
+                              ? OutlinedButton(
+                                  onPressed: () => setState(() => _projectFilter = _filterAll),
+                                  child: Text('在全部项目中查看 ${allMatches.length} 个匹配结果'),
+                                )
+                              : (st.files.isEmpty
+                                  ? OutlinedButton.icon(
+                                      onPressed: _importNewFiles,
+                                      icon: const Icon(Icons.upload_file_outlined, size: 16, color: SketchColors.files),
+                                      label: const Text('导入本机文件'),
+                                    )
+                                  : null),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                          itemCount: list.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 11),
+                          itemBuilder: (context, i) => _FileCard(
+                            file: list[i],
+                            onOpen: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => FileVersionDetailScreen(appState: widget.appState, fileId: list[i].id),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -294,20 +338,32 @@ class _FilesScreenState extends State<FilesScreen> {
 
   Widget _modeBtn(bool multi, String label) {
     final active = _multiOnly == multi;
-    return InkWell(
+    return Material(
+      color: active ? SketchColors.files : SketchColors.surface,
       borderRadius: BorderRadius.circular(999),
-      onTap: () => setState(() => _multiOnly = multi),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 36),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: active ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: active ? Colors.white : const Color(0xFF3F3F46)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => setState(() => _multiOnly = multi),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 36),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active ? SketchColors.stroke : SketchColors.softLine,
+              width: 1.3,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: active ? Colors.white : SketchColors.ink,
+            ),
+          ),
         ),
       ),
     );
@@ -324,96 +380,110 @@ class _FileCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final head = file.headVersion;
     final hasPhysicalFile = head.localPath != null && File(head.localPath!).existsSync();
-    return InkWell(
+    return SketchCard(
+      accentStripeColor: SketchColors.files,
+      padding: const EdgeInsets.all(14),
       onTap: onOpen,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFE4E4E7)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
-                  child: Text(file.ext, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: SketchColors.filesSoft,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: SketchColors.files, width: 1.4),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(file.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                          ),
-                          if (file.isGlobal) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(color: const Color(0xFF18181B), borderRadius: BorderRadius.circular(4)),
-                              child: const Text('全局', style: TextStyle(color: Colors.white, fontSize: 10)),
-                            ),
-                          ],
-                          if (!hasPhysicalFile) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(color: const Color(0xFFFEE2E2), borderRadius: BorderRadius.circular(4)),
-                              child: const Text('缺实体', style: TextStyle(color: Color(0xFFB91C1C), fontSize: 10, fontWeight: FontWeight.w600)),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${file.project} · ${head.size} · ${head.time}',
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
-                      ),
-                    ],
+                child: Text(
+                  file.ext,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    fontFamily: 'monospace',
+                    color: SketchColors.files,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            // Mini Horizontal Git Version Rail
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (int i = 0; i < file.versions.length; i++) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: file.versions[i].ver == file.currentVersion ? const Color(0xFF18181B) : const Color(0xFFF4F4F5),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        file.versions[i].ver,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          color: file.versions[i].ver == file.currentVersion ? Colors.white : const Color(0xFF3F3F46),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            file.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: SketchColors.ink),
+                          ),
                         ),
+                        if (file.isGlobal) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(color: SketchColors.lan, borderRadius: BorderRadius.circular(4)),
+                            child: const Text('全局', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600)),
+                          ),
+                        ],
+                        if (!hasPhysicalFile) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(color: SketchColors.dangerSoft, borderRadius: BorderRadius.circular(4)),
+                            child: const Text('缺实体', style: TextStyle(color: SketchColors.danger, fontSize: 10, fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${file.project} · ${head.size} · ${head.time}',
+                      style: const TextStyle(fontSize: 12, color: SketchColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Mini Horizontal Git Version Rail
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (int i = 0; i < file.versions.length; i++) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: file.versions[i].ver == file.currentVersion ? SketchColors.files : SketchColors.paper,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: file.versions[i].ver == file.currentVersion ? SketchColors.files : SketchColors.softLine,
+                        width: 1.1,
                       ),
                     ),
-                    if (i < file.versions.length - 1)
-                      Container(width: 14, height: 1.5, color: const Color(0xFFD4D4D8)),
-                  ],
+                    child: Text(
+                      file.versions[i].ver,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                        color: file.versions[i].ver == file.currentVersion ? Colors.white : SketchColors.ink,
+                      ),
+                    ),
+                  ),
+                  if (i < file.versions.length - 1)
+                    Container(width: 14, height: 1.5, color: SketchColors.softLine),
                 ],
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -432,6 +502,7 @@ class FileVersionDetailScreen extends StatefulWidget {
 class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
   final LanService _lan = LanService();
   bool _sendingLan = false;
+  bool _committingVersion = false;
   double? _sendProgress;
 
   void _toast(String msg) {
@@ -503,6 +574,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
   }
 
   Future<void> _commitNewVersion(ManagedFile file) async {
+    if (_committingVersion) return;
     final verCtrl = TextEditingController(text: widget.appState.suggestNextVersion(file));
     final noteCtrl = TextEditingController();
     PlatformFile? pickedFile;
@@ -526,7 +598,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
           }
 
           return AlertDialog(
-            title: const Text('提交新版本', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            title: const Text('提交新版本', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -539,7 +611,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
                         setDialogState(() => pickedFile = f);
                       }
                     },
-                    icon: const Icon(Icons.upload_file_outlined, size: 18),
+                    icon: const Icon(Icons.upload_file_outlined, size: 18, color: SketchColors.files),
                     label: Text(
                       pickedFile != null ? '已选：${pickedFile!.name}' : '选择新版实体文件（推荐）',
                       overflow: TextOverflow.ellipsis,
@@ -550,7 +622,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
                       padding: EdgeInsets.only(top: 4, bottom: 6),
                       child: Text(
                         '若不选择新文件，将沿用当前 HEAD 版本的实体文件',
-                        style: TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                        style: TextStyle(fontSize: 11, color: SketchColors.muted),
                       ),
                     ),
                   TextField(
@@ -561,7 +633,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
                     },
                     decoration: InputDecoration(labelText: '版本号 (如 v2.0)', errorText: errorText),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   TextField(
                     controller: noteCtrl,
                     textInputAction: TextInputAction.done,
@@ -573,7 +645,11 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-              FilledButton(onPressed: validateAndSubmit, child: const Text('提交')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: SketchColors.files),
+                onPressed: validateAndSubmit,
+                child: const Text('提交'),
+              ),
             ],
           );
         },
@@ -587,28 +663,33 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
 
     if (ok != true || verText.isEmpty) return;
 
-    String? localPath = file.headVersion.localPath;
-    String sizeText = file.headVersion.size;
-    if (pickedFile != null && pickedFile!.path != null) {
-      final src = File(pickedFile!.path!);
-      if (await src.exists()) {
-        final copied = await FileStorageService.copyToManagedStorage(src, pickedFile!.name);
-        localPath = copied.path;
-        sizeText = FileStorageService.formatBytes(await copied.length());
+    setState(() => _committingVersion = true);
+    try {
+      String? localPath = file.headVersion.localPath;
+      String sizeText = file.headVersion.size;
+      if (pickedFile != null && pickedFile!.path != null) {
+        final src = File(pickedFile!.path!);
+        if (await src.exists()) {
+          final copied = await FileStorageService.copyToManagedStorage(src, pickedFile!.name);
+          localPath = copied.path;
+          sizeText = FileStorageService.formatBytes(await copied.length());
+        }
       }
-    }
 
-    final committed = widget.appState.commitNewVersion(
-      file.id,
-      ver: verText,
-      note: noteText.isEmpty ? '更新版本' : noteText,
-      size: sizeText,
-      localPath: localPath,
-    );
-    if (committed) {
-      _toast('已提交版本 $verText');
-    } else {
-      _toast('提交失败：版本号重复或无效');
+      final committed = widget.appState.commitNewVersion(
+        file.id,
+        ver: verText,
+        note: noteText.isEmpty ? '更新版本' : noteText,
+        size: sizeText,
+        localPath: localPath,
+      );
+      if (committed) {
+        _toast('已提交版本 $verText');
+      } else {
+        _toast('提交失败：版本号重复或无效');
+      }
+    } finally {
+      if (mounted) setState(() => _committingVersion = false);
     }
   }
 
@@ -622,7 +703,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('编辑文件信息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          title: const Text('编辑文件信息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -668,7 +749,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('编辑 ${version.ver} 备注', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: Text('编辑 ${version.ver} 备注', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -693,12 +774,12 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除文件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('删除文件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: Text('确认删除「${file.name}」及其全部 ${file.versions.length} 个版本？此操作不可撤销。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -715,12 +796,12 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除版本', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('删除版本', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: Text('确认删除版本「${version.ver}」？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -740,7 +821,10 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
       builder: (context, _) {
         final idx = widget.appState.files.indexWhere((f) => f.id == widget.fileId);
         if (idx < 0) {
-          return Scaffold(appBar: AppBar(), body: const Center(child: Text('文件已删除')));
+          return Scaffold(
+            appBar: AppBar(),
+            body: const SketchPaperBackground(child: Center(child: Text('文件已删除', style: TextStyle(color: SketchColors.muted)))),
+          );
         }
         final file = widget.appState.files[idx];
         final head = file.headVersion;
@@ -748,7 +832,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(file.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            title: Text(file.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             actions: [
               IconButton(
                 tooltip: '编辑文件名或项目',
@@ -757,171 +841,188 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
               ),
               IconButton(
                 tooltip: '删除文件',
-                icon: const Icon(Icons.delete_outline),
+                icon: const Icon(Icons.delete_outline, color: SketchColors.danger),
                 onPressed: () => _confirmDeleteFile(file),
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              SwitchListTile(
-                tileColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: Color(0xFFE4E4E7))),
-                title: const Text('允许跨项目全局访问', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                subtitle: Text('归属项目：${file.project}', style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
-                value: file.isGlobal,
-                onChanged: (_) => widget.appState.toggleFileGlobal(file.id),
-              ),
-              const SizedBox(height: 12),
-              if (_sendingLan)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '正在发送至局域网终端... ${_sendProgress != null ? '${(_sendProgress! * 100).round()}%' : ''}',
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF3F3F46)),
-                      ),
-                      const SizedBox(height: 4),
-                      LinearProgressIndicator(value: _sendProgress, minHeight: 4),
-                    ],
+          body: SketchPaperBackground(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                SketchCard(
+                  accentStripeColor: SketchColors.files,
+                  child: SwitchListTile(
+                    title: const Text('允许跨项目全局访问', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    subtitle: Text('归属项目：${file.project}', style: const TextStyle(fontSize: 12, color: SketchColors.muted)),
+                    value: file.isGlobal,
+                    onChanged: (_) => widget.appState.toggleFileGlobal(file.id),
                   ),
                 ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: () => _commitNewVersion(file),
-                    icon: const Icon(Icons.add, size: 17),
-                    label: const Text('提交新版本'),
+                const SizedBox(height: 12),
+                if (_committingVersion)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: SketchLoadingBanner(
+                      label: '正在写入新版本实体文件...',
+                      accentColor: SketchColors.files,
+                      fillColor: SketchColors.filesSoft,
+                    ),
                   ),
-                  FilledButton.tonalIcon(
-                    onPressed: (_sendingLan || !headExists) ? null : () => _sendVersionOverLan(file, head),
-                    icon: const Icon(Icons.wifi_tethering_rounded, size: 17),
-                    label: const Text('局域网发送 HEAD'),
+                if (_sendingLan)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SketchLoadingBanner(
+                      label: '正在发送至局域网终端...',
+                      progress: _sendProgress,
+                      accentColor: SketchColors.lan,
+                      fillColor: SketchColors.lanSoft,
+                    ),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: headExists ? () => _shareVersion(file, head) : null,
-                    icon: const Icon(Icons.share_outlined, size: 17),
-                    label: const Text('打开 / 分享'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              // Vertical Git Commit Timeline
-              for (int i = 0; i < file.versions.length; i++)
-                Builder(
-                  builder: (_) {
-                    final ver = file.versions[i];
-                    final isHead = ver.ver == file.currentVersion;
-                    final hasLocal = ver.localPath != null && File(ver.localPath!).existsSync();
-                    return IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(
-                            width: 24,
-                            child: Column(
-                              children: [
-                                Container(
-                                  width: 12,
-                                  height: 12,
-                                  margin: const EdgeInsets.only(top: 14),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: isHead ? const Color(0xFF18181B) : Colors.white,
-                                    border: Border.all(color: const Color(0xFF18181B), width: 2),
-                                  ),
-                                ),
-                                if (i < file.versions.length - 1)
-                                  Expanded(child: Container(width: 2, color: const Color(0xFFE4E4E7))),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: isHead ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
-                                ),
-                              ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: SketchColors.files),
+                      onPressed: _committingVersion ? null : () => _commitNewVersion(file),
+                      icon: const Icon(Icons.add, size: 17),
+                      label: const Text('提交新版本'),
+                    ),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: SketchColors.lanSoft,
+                        foregroundColor: SketchColors.lan,
+                      ),
+                      onPressed: (_sendingLan || !headExists) ? null : () => _sendVersionOverLan(file, head),
+                      icon: const Icon(Icons.wifi_tethering_rounded, size: 17),
+                      label: const Text('局域网发送 HEAD'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: headExists ? () => _shareVersion(file, head) : null,
+                      icon: const Icon(Icons.share_outlined, size: 17),
+                      label: const Text('打开 / 分享'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                // Vertical Git Commit Timeline
+                for (int i = 0; i < file.versions.length; i++)
+                  Builder(
+                    builder: (_) {
+                      final ver = file.versions[i];
+                      final isHead = ver.ver == file.currentVersion;
+                      final hasLocal = ver.localPath != null && File(ver.localPath!).existsSync();
+                      return IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(
+                              width: 24,
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      Text(ver.ver, style: const TextStyle(fontWeight: FontWeight.w700, fontFamily: 'monospace')),
-                                      if (isHead)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(color: const Color(0xFF18181B), borderRadius: BorderRadius.circular(4)),
-                                          child: const Text('HEAD', style: TextStyle(color: Colors.white, fontSize: 10, fontFamily: 'monospace')),
-                                        ),
-                                      if (!hasLocal)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(color: const Color(0xFFFEE2E2), borderRadius: BorderRadius.circular(4)),
-                                          child: const Text('无实体文件', style: TextStyle(color: Color(0xFFB91C1C), fontSize: 10)),
-                                        ),
-                                      Text(
-                                        '${ver.size} · ${ver.time}',
-                                        style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                                  Container(
+                                    width: 13,
+                                    height: 13,
+                                    margin: const EdgeInsets.only(top: 14),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isHead ? SketchColors.files : SketchColors.surface,
+                                      border: Border.all(
+                                        color: isHead ? SketchColors.files : SketchColors.stroke,
+                                        width: 2,
                                       ),
-                                    ],
+                                    ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(ver.note, style: const TextStyle(fontSize: 13, color: Color(0xFF3F3F46))),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 4,
-                                    children: [
-                                      if (!isHead)
-                                        TextButton(
-                                          onPressed: () => widget.appState.checkoutVersion(file.id, ver.ver),
-                                          child: const Text('设为 HEAD', style: TextStyle(fontSize: 12)),
-                                        ),
-                                      TextButton(
-                                        onPressed: () => _editVersionNote(file, ver),
-                                        child: const Text('编辑备注', style: TextStyle(fontSize: 12)),
-                                      ),
-                                      if (hasLocal)
-                                        TextButton(
-                                          onPressed: () => _shareVersion(file, ver),
-                                          child: const Text('打开/分享', style: TextStyle(fontSize: 12)),
-                                        ),
-                                      if (hasLocal)
-                                        TextButton(
-                                          onPressed: _sendingLan ? null : () => _sendVersionOverLan(file, ver),
-                                          child: const Text('局域网发送', style: TextStyle(fontSize: 12)),
-                                        ),
-                                      if (file.versions.length > 1)
-                                        TextButton(
-                                          onPressed: () => _confirmDeleteVersion(file, ver),
-                                          child: const Text('删除版本', style: TextStyle(fontSize: 12, color: Colors.redAccent)),
-                                        ),
-                                    ],
-                                  ),
+                                  if (i < file.versions.length - 1)
+                                    Expanded(child: Container(width: 2, color: SketchColors.softLine)),
                                 ],
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-            ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SketchCard(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.all(12),
+                                borderColor: isHead ? SketchColors.files : SketchColors.stroke,
+                                accentStripeColor: isHead ? SketchColors.files : SketchColors.softLine,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          ver.ver,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontFamily: 'monospace',
+                                            color: SketchColors.ink,
+                                          ),
+                                        ),
+                                        if (isHead)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(color: SketchColors.files, borderRadius: BorderRadius.circular(4)),
+                                            child: const Text('HEAD', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
+                                          ),
+                                        if (!hasLocal)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(color: SketchColors.dangerSoft, borderRadius: BorderRadius.circular(4)),
+                                            child: const Text('无实体文件', style: TextStyle(color: SketchColors.danger, fontSize: 10, fontWeight: FontWeight.w600)),
+                                          ),
+                                        Text(
+                                          '${ver.size} · ${ver.time}',
+                                          style: const TextStyle(fontSize: 11, color: SketchColors.muted),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(ver.note, style: const TextStyle(fontSize: 13, color: SketchColors.ink)),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 4,
+                                      children: [
+                                        if (!isHead)
+                                          TextButton(
+                                            onPressed: () => widget.appState.checkoutVersion(file.id, ver.ver),
+                                            child: const Text('设为 HEAD', style: TextStyle(fontSize: 12)),
+                                          ),
+                                        TextButton(
+                                          onPressed: () => _editVersionNote(file, ver),
+                                          child: const Text('编辑备注', style: TextStyle(fontSize: 12)),
+                                        ),
+                                        if (hasLocal)
+                                          TextButton(
+                                            onPressed: () => _shareVersion(file, ver),
+                                            child: const Text('打开/分享', style: TextStyle(fontSize: 12)),
+                                          ),
+                                        if (hasLocal)
+                                          TextButton(
+                                            onPressed: _sendingLan ? null : () => _sendVersionOverLan(file, ver),
+                                            child: const Text('局域网发送', style: TextStyle(fontSize: 12)),
+                                          ),
+                                        if (file.versions.length > 1)
+                                          TextButton(
+                                            onPressed: () => _confirmDeleteVersion(file, ver),
+                                            child: const Text('删除版本', style: TextStyle(fontSize: 12, color: SketchColors.danger)),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
           ),
         );
       },

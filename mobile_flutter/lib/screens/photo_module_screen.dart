@@ -13,6 +13,8 @@ import '../services/file_storage_service.dart';
 import '../services/lan_service.dart';
 import '../services/photo_crop_service.dart';
 import '../state/app_state.dart';
+import '../theme/sketch_theme.dart';
+import '../widgets/sketch_widgets.dart';
 import 'lan_screen.dart';
 
 class PhotoModuleScreen extends StatefulWidget {
@@ -41,7 +43,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   final LanService _lanService = LanService();
   bool _nestedExport = true;
   bool _exporting = false;
+  double? _exportProgress;
   String? _exportStatus;
+  bool _importingGallery = false;
+  String? _importGalleryStatus;
+  bool _sendingSinglePhoto = false;
   bool _showRatioMenu = false;
 
   // Archive view state
@@ -555,39 +561,58 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   }
 
   Future<void> _importGalleryPhotos() async {
+    if (_importingGallery) return;
     final pickedList = await FilePicker.pickFiles(type: FileType.image);
     if (pickedList.isEmpty) return;
+
+    setState(() {
+      _importingGallery = true;
+      _importGalleryStatus = '正在导入 ${pickedList.length} 张相册照片...';
+    });
 
     int imported = 0;
     final snapshotTags = List<String>.from(widget.appState.selectedTags);
     final shouldWatermark = widget.appState.watermarkEnabled;
-    for (final picked in pickedList) {
-      if (picked.path == null) continue;
-      final src = File(picked.path!);
-      if (!await src.exists()) continue;
-      final dst = await FileStorageService.copyToPhotosStorage(src);
-      widget.appState.addPhoto(localPath: dst.path, tagsOverride: snapshotTags);
-      if (shouldWatermark) {
-        unawaited(
-          _enqueuePhotoProcessing(
-            filePath: dst.path,
-            applyWatermark: true,
-            tagsOverride: snapshotTags,
-          ),
-        );
+    try {
+      for (int i = 0; i < pickedList.length; i++) {
+        final picked = pickedList[i];
+        if (picked.path == null) continue;
+        final src = File(picked.path!);
+        if (!await src.exists()) continue;
+        if (mounted) {
+          setState(() => _importGalleryStatus = '正在导入 (${i + 1}/${pickedList.length})...');
+        }
+        final dst = await FileStorageService.copyToPhotosStorage(src);
+        widget.appState.addPhoto(localPath: dst.path, tagsOverride: snapshotTags);
+        if (shouldWatermark) {
+          unawaited(
+            _enqueuePhotoProcessing(
+              filePath: dst.path,
+              applyWatermark: true,
+              tagsOverride: snapshotTags,
+            ),
+          );
+        }
+        imported++;
       }
-      imported++;
-    }
-    if (imported > 0) {
-      _toast('已从相册导入 $imported 张照片并归档');
+      if (imported > 0) {
+        _toast('已从相册导入 $imported 张照片并归档');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importingGallery = false;
+          _importGalleryStatus = null;
+        });
+      }
     }
   }
 
   Future<void> _showQuickProjectSwitcher() async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: SketchColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -595,14 +620,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('快速切换当前项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              const Text('快速切换当前项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: SketchColors.ink)),
               const SizedBox(height: 8),
               for (final p in widget.appState.projects)
                 ListTile(
                   dense: true,
-                  title: Text(p),
-                  subtitle: Text('归档 ${widget.appState.photosForProject(p).length} 张'),
-                  trailing: p == widget.appState.activeProject ? const Icon(Icons.check, size: 18) : null,
+                  title: Text(p, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('归档 ${widget.appState.photosForProject(p).length} 张', style: const TextStyle(color: SketchColors.muted)),
+                  trailing: p == widget.appState.activeProject ? const Icon(Icons.check, size: 18, color: SketchColors.photo) : null,
                   onTap: () {
                     widget.appState.switchProject(p);
                     Navigator.pop(ctx);
@@ -698,7 +723,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   Future<void> _showTagActionSheet(int level, String tag) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.white,
+      backgroundColor: SketchColors.surface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) => SafeArea(
         child: Column(
@@ -714,8 +739,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
-              title: Text('删除标签「$tag」', style: const TextStyle(color: Colors.redAccent)),
+              leading: const Icon(Icons.delete_outline, color: SketchColors.danger),
+              title: Text('删除标签「$tag」', style: const TextStyle(color: SketchColors.danger)),
               onTap: () {
                 Navigator.pop(ctx);
                 _confirmDeleteTag(level, tag);
@@ -758,7 +783,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -915,7 +940,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -992,7 +1017,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           if (levelCtrls.length > 1)
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.remove_circle_outline, size: 18, color: Colors.redAccent),
+                              icon: const Icon(Icons.remove_circle_outline, size: 18, color: SketchColors.danger),
                               onPressed: () {
                                 setDialogState(() {
                                   final removed = levelCtrls.removeAt(i);
@@ -1040,7 +1065,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -1061,7 +1086,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     }
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.white,
+      backgroundColor: SketchColors.surface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -1122,7 +1147,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: SketchColors.surface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -1191,7 +1216,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -1216,7 +1241,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -1321,7 +1346,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     }
   }
 
-  Future<void> _sendSinglePhotoOverLan(PhotoItem item, int index) async {
+  Future<void> _sendSinglePhotoOverLan(PhotoItem item, int index, {VoidCallback? onStateChanged}) async {
+    if (_sendingSinglePhoto) return;
     if (item.localPath == null || !await File(item.localPath!).exists()) {
       _toast('本地图片文件不存在');
       return;
@@ -1334,6 +1360,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       );
       return;
     }
+    setState(() => _sendingSinglePhoto = true);
+    onStateChanged?.call();
     try {
       await _lanService.uploadFile(
         dev,
@@ -1345,6 +1373,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       _toast('已发送照片至 ${dev.name}');
     } catch (_) {
       _toast('发送失败：请检查与 Windows 端的连接');
+    } finally {
+      if (mounted) {
+        setState(() => _sendingSinglePhoto = false);
+        onStateChanged?.call();
+      }
     }
   }
 
@@ -1361,9 +1394,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           final fileExists = item.localPath != null && File(item.localPath!).existsSync();
 
           return Dialog(
-            backgroundColor: const Color(0xFF141418),
+            backgroundColor: SketchColors.darkPanel,
             insetPadding: const EdgeInsets.all(14),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: Colors.white12),
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1374,11 +1410,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     children: [
                       Text(
                         '${safeIdx + 1} / ${list.length}',
-                        style: const TextStyle(color: Colors.white70, fontSize: 12, fontFamily: 'monospace'),
+                        style: const TextStyle(color: Color(0xFFD6CEC2), fontSize: 12, fontFamily: 'monospace'),
                       ),
                       const Spacer(),
                       IconButton(
-                        icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                        icon: const Icon(Icons.close, color: Color(0xFFD6CEC2), size: 20),
                         onPressed: () => Navigator.pop(ctx),
                       ),
                     ],
@@ -1404,11 +1440,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(tagLabel, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                      Text(tagLabel, style: const TextStyle(color: SketchColors.surface, fontSize: 14, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 4),
                       Text(
                         item.buildFilename(safeIdx),
-                        style: const TextStyle(color: Colors.white70, fontSize: 11, fontFamily: 'monospace'),
+                        style: const TextStyle(color: Color(0xFFD6CEC2), fontSize: 11, fontFamily: 'monospace'),
                       ),
                       const SizedBox(height: 10),
                       Wrap(
@@ -1416,7 +1452,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                         runSpacing: 6,
                         children: [
                           OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: SketchColors.surface,
+                              backgroundColor: Colors.transparent,
+                              side: const BorderSide(color: Colors.white30),
+                            ),
                             icon: const Icon(Icons.sell_outlined, size: 15),
                             label: const Text('改标签', style: TextStyle(fontSize: 12)),
                             onPressed: () async {
@@ -1426,7 +1466,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           ),
                           if (fileExists)
                             OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: SketchColors.surface,
+                                backgroundColor: Colors.transparent,
+                                side: const BorderSide(color: Colors.white30),
+                              ),
                               icon: const Icon(Icons.share_outlined, size: 15),
                               label: const Text('分享', style: TextStyle(fontSize: 12)),
                               onPressed: () async {
@@ -1437,14 +1481,33 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             ),
                           if (fileExists)
                             OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
-                              icon: const Icon(Icons.wifi_tethering_rounded, size: 15),
-                              label: const Text('局域网发送', style: TextStyle(fontSize: 12)),
-                              onPressed: () => _sendSinglePhotoOverLan(item, safeIdx),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: SketchColors.surface,
+                                backgroundColor: Colors.transparent,
+                                side: const BorderSide(color: Colors.white30),
+                              ),
+                              icon: _sendingSinglePhoto
+                                  ? const NestedSquareLoader(
+                                      size: 14,
+                                      outerColor: SketchColors.surface,
+                                      innerColor: SketchColors.notes,
+                                      strokeWidth: 1.7,
+                                    )
+                                  : const Icon(Icons.wifi_tethering_rounded, size: 15),
+                              label: Text(_sendingSinglePhoto ? '发送中...' : '局域网发送', style: const TextStyle(fontSize: 12)),
+                              onPressed: _sendingSinglePhoto
+                                  ? null
+                                  : () => _sendSinglePhotoOverLan(
+                                        item,
+                                        safeIdx,
+                                        onStateChanged: () {
+                                          if (ctx.mounted) setDialogState(() {});
+                                        },
+                                      ),
                             ),
                           TextButton.icon(
-                            icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
-                            label: const Text('删除', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                            icon: const Icon(Icons.delete_outline, size: 16, color: Color(0xFFFF8F8B)),
+                            label: const Text('删除', style: TextStyle(color: Color(0xFFFF8F8B), fontSize: 12)),
                             onPressed: () {
                               Navigator.pop(ctx);
                               _confirmDeletePhoto(item);
@@ -1466,6 +1529,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   Future<File?> _buildArchiveZipSafe(List<PhotoItem> photos) async {
     setState(() {
       _exporting = true;
+      _exportProgress = null;
       _exportStatus = '正在等待照片处理完成...';
     });
     try {
@@ -1488,6 +1552,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       if (mounted) {
         setState(() {
           _exporting = false;
+          _exportProgress = null;
           _exportStatus = null;
         });
       }
@@ -1515,6 +1580,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     if (zipFile == null) return;
     setState(() {
       _exporting = true;
+      _exportProgress = 0.0;
       _exportStatus = '正在上传至 ${dev.name}...';
     });
     try {
@@ -1525,7 +1591,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         project: widget.appState.activeProject,
         onProgress: (sent, total) {
           if (!mounted || total <= 0) return;
-          setState(() => _exportStatus = '正在上传至 ${dev.name} (${(sent * 100 / total).round()}%)...');
+          setState(() {
+            _exportProgress = (sent / total).clamp(0.0, 1.0);
+            _exportStatus = '正在上传至 ${dev.name}...';
+          });
         },
       );
       _toast('已发送归档包至 ${dev.name}');
@@ -1535,6 +1604,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       if (mounted) {
         setState(() {
           _exporting = false;
+          _exportProgress = null;
           _exportStatus = null;
         });
       }
@@ -1564,10 +1634,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       builder: (context, _) {
         final isDark = _subTab == 0;
         return Scaffold(
-          backgroundColor: isDark ? const Color(0xFF0A0A0C) : const Color(0xFFF7F8FA),
+          backgroundColor: isDark ? SketchColors.darkCanvas : SketchColors.paper,
           appBar: AppBar(
-            backgroundColor: isDark ? const Color(0xFF0A0A0C) : const Color(0xFFF7F8FA),
-            foregroundColor: isDark ? Colors.white : const Color(0xFF18181B),
+            backgroundColor: isDark ? SketchColors.darkCanvas : SketchColors.paper,
+            foregroundColor: isDark ? SketchColors.surface : SketchColors.ink,
             title: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -1584,9 +1654,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           ),
           body: switch (_subTab) {
             0 => _buildCameraBody(),
-            1 => _buildArchiveBody(),
-            2 => _buildTagsBody(),
-            _ => _buildExportBody(),
+            1 => SketchPaperBackground(child: _buildArchiveBody()),
+            2 => SketchPaperBackground(child: _buildTagsBody()),
+            _ => SketchPaperBackground(child: _buildExportBody()),
           },
         );
       },
@@ -1604,17 +1674,18 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         margin: const EdgeInsets.symmetric(horizontal: 2),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: active ? (isDark ? Colors.white : const Color(0xFF18181B)) : Colors.transparent,
+          color: active ? (isDark ? SketchColors.surface : SketchColors.photo) : Colors.transparent,
           borderRadius: BorderRadius.circular(999),
+          border: active && !isDark ? Border.all(color: SketchColors.stroke, width: 1.2) : null,
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 13,
-            fontWeight: FontWeight.w500,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
             color: active
-                ? (isDark ? const Color(0xFF18181B) : Colors.white)
-                : (isDark ? const Color(0xFFD4D4D8) : const Color(0xFF52525B)),
+                ? (isDark ? SketchColors.darkCanvas : Colors.white)
+                : (isDark ? const Color(0xFFD6CEC2) : SketchColors.muted),
           ),
         ),
       ),
@@ -1655,13 +1726,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white70),
+            NestedSquareLoader(
+              size: 36,
+              outerColor: SketchColors.surface,
+              innerColor: SketchColors.notes,
+              strokeWidth: 2.4,
             ),
             SizedBox(height: 12),
-            Text('正在启动摄像头...', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            Text('正在启动摄像头...', style: TextStyle(color: Color(0xFFD6CEC2), fontSize: 12)),
           ],
         ),
       );
@@ -1673,19 +1745,20 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.videocam_off_outlined, color: Colors.white54, size: 42),
+            const Icon(Icons.videocam_off_outlined, color: Color(0xFFB5AA9A), size: 42),
             const SizedBox(height: 10),
             Text(
               _cameraError ?? '相机未启动',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
+              style: const TextStyle(color: Color(0xFFD6CEC2), fontSize: 13, height: 1.5),
             ),
             const SizedBox(height: 14),
             OutlinedButton.icon(
               onPressed: () => _initCamera(cameraIndex: _selectedCameraIndex),
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white38),
+                foregroundColor: SketchColors.surface,
+                backgroundColor: SketchColors.darkPanel,
+                side: const BorderSide(color: Color(0xFF6B6257)),
               ),
               icon: const Icon(Icons.refresh, size: 16),
               label: const Text('重试启动相机', style: TextStyle(fontSize: 13)),
@@ -1704,8 +1777,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     return Container(
       margin: isLandscape ? const EdgeInsets.fromLTRB(12, 4, 8, 12) : const EdgeInsets.fromLTRB(12, 4, 12, 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF141418),
+        color: SketchColors.darkPanel,
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white12),
       ),
       clipBehavior: Clip.antiAlias,
       child: LayoutBuilder(
@@ -1743,7 +1817,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                       height: 52,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFFACC15), width: 1.6),
+                        border: Border.all(color: SketchColors.notes, width: 1.8),
                       ),
                     ),
                   ),
@@ -1770,11 +1844,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.aspect_ratio, size: 15, color: Colors.white),
+                              const Icon(Icons.aspect_ratio, size: 15, color: SketchColors.surface),
                               const SizedBox(width: 5),
                               Text(
                                 _ratioLabel(st.cameraAspectRatio),
-                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                                style: const TextStyle(color: SketchColors.surface, fontSize: 12, fontWeight: FontWeight.w600),
                               ),
                             ],
                           ),
@@ -1785,7 +1859,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                         height: 36,
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         decoration: BoxDecoration(
-                          color: Colors.black87,
+                          color: SketchColors.darkCanvas.withValues(alpha: 0.90),
                           borderRadius: BorderRadius.circular(999),
                           border: Border.all(color: Colors.white24),
                         ),
@@ -1801,7 +1875,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   decoration: BoxDecoration(
-                                    color: st.cameraAspectRatio == key ? Colors.white : Colors.transparent,
+                                    color: st.cameraAspectRatio == key ? SketchColors.surface : Colors.transparent,
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(
@@ -1809,7 +1883,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
-                                      color: st.cameraAspectRatio == key ? const Color(0xFF18181B) : Colors.white70,
+                                      color: st.cameraAspectRatio == key ? SketchColors.darkCanvas : Colors.white70,
                                     ),
                                   ),
                                 ),
@@ -1832,7 +1906,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           ),
                           child: Text(
                             '${_currentZoom.toStringAsFixed(1)}x ↺',
-                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                            style: const TextStyle(color: SketchColors.surface, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -1905,7 +1979,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                               Text(
                                 wmLines[i],
                                 style: TextStyle(
-                                  color: i == 0 ? Colors.white : Colors.white70,
+                                  color: i == 0 ? SketchColors.surface : Colors.white70,
                                   fontSize: i == 0 ? 11 : 10,
                                   fontWeight: i == 0 ? FontWeight.w600 : FontWeight.normal,
                                 ),
@@ -1921,7 +1995,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 child: AnimatedOpacity(
                   opacity: _showShutterFlash ? 0.55 : 0.0,
                   duration: const Duration(milliseconds: 100),
-                  child: Container(color: Colors.white),
+                  child: Container(color: SketchColors.surface),
                 ),
               ),
             ],
@@ -1941,16 +2015,16 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           margin: const EdgeInsets.symmetric(horizontal: 12),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           decoration: BoxDecoration(
-            color: const Color(0xFF141418),
+            color: SketchColors.darkPanel,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: Colors.white12),
           ),
           child: const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.sell_outlined, size: 16, color: Colors.white70),
+              Icon(Icons.sell_outlined, size: 16, color: Color(0xFFD6CEC2)),
               SizedBox(width: 8),
-              Text('暂无标签模板，点击前往「标签」新建或导入', style: TextStyle(color: Colors.white70, fontSize: 12)),
+              Text('暂无标签模板，点击前往「标签」新建或导入', style: TextStyle(color: Color(0xFFD6CEC2), fontSize: 12)),
             ],
           ),
         ),
@@ -1960,7 +2034,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       margin: const EdgeInsets.symmetric(horizontal: 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF141418),
+        color: SketchColors.darkPanel,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: Colors.white12),
       ),
@@ -1988,7 +2062,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             child: Text(
                               levelItem.name,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 12),
+                              style: const TextStyle(color: Color(0xFFB5AA9A), fontSize: 12),
                             ),
                           ),
                           Expanded(
@@ -2006,16 +2080,20 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                         margin: const EdgeInsets.only(right: 6),
                                         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                                         decoration: BoxDecoration(
-                                          color: selectedVal == opt ? Colors.white.withValues(alpha: 0.18) : Colors.transparent,
+                                          color: selectedVal == opt
+                                              ? SketchColors.photo.withValues(alpha: 0.42)
+                                              : Colors.transparent,
                                           borderRadius: BorderRadius.circular(8),
-                                          border: selectedVal == opt ? Border.all(color: Colors.white38) : null,
+                                          border: selectedVal == opt
+                                              ? Border.all(color: SketchColors.photoSoft.withValues(alpha: 0.7))
+                                              : null,
                                         ),
                                         child: Text(
                                           opt,
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: selectedVal == opt ? Colors.white : const Color(0xFFD4D4D8),
-                                            fontWeight: selectedVal == opt ? FontWeight.w600 : FontWeight.normal,
+                                            color: selectedVal == opt ? SketchColors.surface : const Color(0xFFD6CEC2),
+                                            fontWeight: selectedVal == opt ? FontWeight.w700 : FontWeight.normal,
                                           ),
                                         ),
                                       ),
@@ -2032,12 +2110,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          const Icon(Icons.add, size: 15, color: Colors.white),
+                                          const Icon(Icons.add, size: 15, color: SketchColors.surface),
                                           if (opts.isEmpty) ...[
                                             const SizedBox(width: 4),
                                             Text(
                                               missingParent != null ? '先选$missingParent' : '添加',
-                                              style: const TextStyle(fontSize: 11, color: Colors.white70),
+                                              style: const TextStyle(fontSize: 11, color: Color(0xFFD6CEC2)),
                                             ),
                                           ],
                                         ],
@@ -2057,7 +2135,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 padding: EdgeInsets.only(top: 4),
                 child: Text(
                   '长按标签可重命名或删除 · 点左下水印归属项目',
-                  style: TextStyle(fontSize: 10, color: Color(0xFF71717A)),
+                  style: TextStyle(fontSize: 10, color: Color(0xFF948A7E)),
                 ),
               ),
             ],
@@ -2086,7 +2164,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: Colors.white10,
+                color: SketchColors.darkPanel,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: Colors.white24),
               ),
@@ -2100,7 +2178,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     alignment: Alignment.center,
                     child: Text(
                       '${projectPhotos.length}',
-                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                      style: const TextStyle(color: SketchColors.surface, fontSize: 14, fontWeight: FontWeight.w700),
                     ),
                   ),
                 ],
@@ -2118,12 +2196,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2.5),
+                  border: Border.all(color: SketchColors.surface, width: 2.5),
                 ),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: _capturing ? Colors.white70 : Colors.white,
+                    color: _capturing ? SketchColors.photoSoft : SketchColors.surface,
                   ),
                 ),
               ),
@@ -2134,8 +2212,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
             onPressed: () => _selectSubTab(3),
             style: IconButton.styleFrom(
               minimumSize: const Size(48, 48),
-              backgroundColor: Colors.white12,
-              foregroundColor: Colors.white,
+              backgroundColor: SketchColors.darkPanel,
+              foregroundColor: SketchColors.surface,
+              side: const BorderSide(color: Colors.white24),
             ),
             icon: const Icon(Icons.download_outlined),
           ),
@@ -2192,49 +2271,43 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           width: 40,
           height: 40,
           decoration: BoxDecoration(
-            color: active ? Colors.white : Colors.black54,
+            color: active ? SketchColors.surface : Colors.black54,
             shape: BoxShape.circle,
-            border: Border.all(color: active ? Colors.white : Colors.white24),
+            border: Border.all(color: active ? SketchColors.surface : Colors.white24),
           ),
-          child: Icon(icon, size: 19, color: active ? const Color(0xFF18181B) : Colors.white),
+          child: Icon(icon, size: 19, color: active ? SketchColors.darkCanvas : SketchColors.surface),
         ),
       ),
     );
   }
 
   Widget _buildProjectContextBar(String projectName, {String? trailingText}) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
+    return SketchCard(
+      radius: 13,
+      accentStripeColor: SketchColors.photo,
       onTap: _showQuickProjectSwitcher,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0xFFE4E4E7)),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.folder_outlined, size: 16, color: Color(0xFF3F3F46)),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '当前项目：$projectName',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Color(0xFF18181B)),
-              ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          const Icon(Icons.folder_outlined, size: 16, color: SketchColors.photo),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              '当前项目：$projectName',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: SketchColors.ink),
             ),
-            if (trailingText != null) ...[
-              const SizedBox(width: 8),
-              Text(
-                trailingText,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
-              ),
-            ],
-            const SizedBox(width: 4),
-            const Icon(Icons.swap_horiz, size: 16, color: Color(0xFF71717A)),
+          ),
+          if (trailingText != null) ...[
+            const SizedBox(width: 8),
+            Text(
+              trailingText,
+              style: const TextStyle(fontSize: 12, color: SketchColors.muted, fontWeight: FontWeight.w600),
+            ),
           ],
-        ),
+          const SizedBox(width: 4),
+          const Icon(Icons.swap_horiz, size: 16, color: SketchColors.muted),
+        ],
       ),
     );
   }
@@ -2243,26 +2316,33 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final st = widget.appState;
     final allPhotos = st.currentProjectPhotos;
     if (allPhotos.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '当前项目「${st.activeProject}」暂无已拍摄的归档照片',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFF52525B), fontSize: 13),
+      return Column(
+        children: [
+          if (_importingGallery && _importGalleryStatus != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: SketchLoadingBanner(
+                label: _importGalleryStatus!,
+                accentColor: SketchColors.photo,
+                fillColor: SketchColors.photoSoft,
               ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: _importGalleryPhotos,
-                icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-                label: const Text('从相册导入照片归档'),
+            ),
+          Expanded(
+            child: SketchEmptyState(
+              icon: Icons.photo_library_outlined,
+              color: SketchColors.photo,
+              fillColor: SketchColors.photoSoft,
+              message: '当前项目「${st.activeProject}」暂无已拍摄的归档照片',
+              action: OutlinedButton.icon(
+                onPressed: _importingGallery ? null : _importGalleryPhotos,
+                icon: _importingGallery
+                    ? const NestedSquareLoader(size: 16, outerColor: SketchColors.photo, innerColor: SketchColors.notes, strokeWidth: 1.8)
+                    : const Icon(Icons.add_photo_alternate_outlined, size: 18, color: SketchColors.photo),
+                label: Text(_importingGallery ? '正在导入...' : '从相册导入照片归档'),
               ),
-            ],
+            ),
           ),
-        ),
+        ],
       );
     }
 
@@ -2274,6 +2354,25 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
           child: _buildProjectContextBar(st.activeProject, trailingText: '共 ${allPhotos.length} 张'),
         ),
+        if (_importingGallery && _importGalleryStatus != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: SketchLoadingBanner(
+              label: _importGalleryStatus!,
+              accentColor: SketchColors.photo,
+              fillColor: SketchColors.photoSoft,
+            ),
+          ),
+        if (_exporting && _exportStatus != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: SketchLoadingBanner(
+              label: _exportStatus!,
+              progress: _exportProgress,
+              accentColor: SketchColors.photo,
+              fillColor: SketchColors.photoSoft,
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
           child: Row(
@@ -2283,7 +2382,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   controller: _archiveSearchCtrl,
                   onChanged: (v) => setState(() => _archiveSearch = v),
                   decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search, size: 18),
+                    prefixIcon: const Icon(Icons.search, size: 18, color: SketchColors.muted),
                     suffixIcon: _archiveSearch.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.close, size: 16),
@@ -2294,25 +2393,21 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           )
                         : null,
                     hintText: '搜索标签或日期...',
-                    filled: true,
-                    fillColor: Colors.white,
                     isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
-                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               IconButton.outlined(
                 tooltip: '从相册导入照片',
-                onPressed: _importGalleryPhotos,
-                icon: const Icon(Icons.add_photo_alternate_outlined, size: 19),
+                style: IconButton.styleFrom(
+                  backgroundColor: SketchColors.surface,
+                  side: const BorderSide(color: SketchColors.stroke, width: 1.3),
+                ),
+                onPressed: _importingGallery ? null : _importGalleryPhotos,
+                icon: _importingGallery
+                    ? const NestedSquareLoader(size: 18, outerColor: SketchColors.photo, innerColor: SketchColors.notes, strokeWidth: 2.0)
+                    : const Icon(Icons.add_photo_alternate_outlined, size: 19, color: SketchColors.photo),
               ),
             ],
           ),
@@ -2341,16 +2436,15 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
           ),
         ),
         if (_multiSelectMode)
-          Container(
+          SketchCard(
             margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFF18181B),
-              borderRadius: BorderRadius.circular(12),
-            ),
+            color: SketchColors.ink,
+            borderColor: SketchColors.ink,
+            radius: 12,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Row(
               children: [
-                Text('已选 ${_selectedPhotoIds.length} 张', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                Text('已选 ${_selectedPhotoIds.length} 张', style: const TextStyle(color: SketchColors.surface, fontSize: 12, fontWeight: FontWeight.w600)),
                 const Spacer(),
                 TextButton(
                   onPressed: () {
@@ -2362,7 +2456,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                       }
                     });
                   },
-                  child: const Text('全选', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  child: const Text('全选', style: TextStyle(color: SketchColors.surface, fontSize: 12)),
                 ),
                 TextButton(
                   onPressed: _selectedPhotoIds.isEmpty
@@ -2371,18 +2465,23 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           final picked = photos.where((p) => _selectedPhotoIds.contains(p.id)).toList();
                           _exportAndSharePhotos(picked);
                         },
-                  child: const Text('导出所选', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  child: const Text('导出所选', style: TextStyle(color: SketchColors.photoSoft, fontSize: 12)),
                 ),
                 TextButton(
                   onPressed: _selectedPhotoIds.isEmpty ? null : _confirmBatchDeletePhotos,
-                  child: const Text('删除', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                  child: const Text('删除', style: TextStyle(color: Color(0xFFFFA5A2), fontSize: 12)),
                 ),
               ],
             ),
           ),
         Expanded(
           child: photos.isEmpty
-              ? const Center(child: Text('无匹配照片', style: TextStyle(color: Color(0xFF52525B))))
+              ? const SketchEmptyState(
+                  icon: Icons.search_off_rounded,
+                  color: SketchColors.photo,
+                  fillColor: SketchColors.photoSoft,
+                  message: '无匹配照片',
+                )
               : switch (_archiveViewMode) {
                   'grid' => _buildArchiveGrid(photos),
                   'tree' => _buildArchiveTree(photos),
@@ -2396,10 +2495,18 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   Widget _archiveModeChip(String key, String label) {
     final active = _archiveViewMode == key;
     return ChoiceChip(
-      label: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46))),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: active ? Colors.white : SketchColors.ink,
+        ),
+      ),
       selected: active,
-      selectedColor: const Color(0xFF18181B),
-      backgroundColor: Colors.white,
+      selectedColor: SketchColors.photo,
+      backgroundColor: SketchColors.surface,
+      side: BorderSide(color: active ? SketchColors.photo : SketchColors.softLine, width: 1.2),
       showCheckmark: false,
       visualDensity: VisualDensity.compact,
       onSelected: (_) => setState(() => _archiveViewMode = key),
@@ -2415,7 +2522,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         final p = photos[i];
         final tagTitle = p.nonEmptyTags.isEmpty ? '未打标照片' : p.nonEmptyTags.join(' / ');
         final selected = _selectedPhotoIds.contains(p.id);
-        return InkWell(
+        return SketchCard(
+          borderColor: selected ? SketchColors.photo : SketchColors.stroke,
+          accentStripeColor: selected ? SketchColors.photo : SketchColors.photo.withValues(alpha: 0.45),
+          padding: const EdgeInsets.all(11),
           onTap: () {
             if (_multiSelectMode) {
               setState(() {
@@ -2435,63 +2545,61 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               _selectedPhotoIds.add(p.id);
             });
           },
-          borderRadius: BorderRadius.circular(14),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: selected ? const Color(0xFF18181B) : const Color(0xFFE4E4E7)),
-            ),
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                if (_multiSelectMode)
-                  Checkbox(
-                    value: selected,
-                    onChanged: (v) {
-                      setState(() {
-                        if (v == true) {
-                          _selectedPhotoIds.add(p.id);
-                        } else {
-                          _selectedPhotoIds.remove(p.id);
-                        }
-                      });
-                    },
-                  ),
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
-                  clipBehavior: Clip.antiAlias,
-                  child: (p.localPath != null && File(p.localPath!).existsSync())
-                      ? Image.file(File(p.localPath!), fit: BoxFit.cover)
-                      : const Icon(Icons.image_outlined, color: Color(0xFF71717A)),
+          child: Row(
+            children: [
+              if (_multiSelectMode)
+                Checkbox(
+                  value: selected,
+                  onChanged: (v) {
+                    setState(() {
+                      if (v == true) {
+                        _selectedPhotoIds.add(p.id);
+                      } else {
+                        _selectedPhotoIds.remove(p.id);
+                      }
+                    });
+                  },
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(tagTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Text(p.buildFilename(i), style: const TextStyle(fontSize: 11, color: Color(0xFF52525B), fontFamily: 'monospace')),
-                    ],
-                  ),
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: SketchColors.photoSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: SketchColors.softLine, width: 1.1),
                 ),
-                if (!_multiSelectMode) ...[
-                  IconButton(
-                    tooltip: '修改标签',
-                    icon: const Icon(Icons.sell_outlined, size: 19, color: Color(0xFF52525B)),
-                    onPressed: () => _editPhotoTagsDialog(p),
-                  ),
-                  IconButton(
-                    tooltip: '删除照片',
-                    icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFF71717A)),
-                    onPressed: () => _confirmDeletePhoto(p),
-                  ),
-                ],
+                clipBehavior: Clip.antiAlias,
+                child: (p.localPath != null && File(p.localPath!).existsSync())
+                    ? Image.file(File(p.localPath!), fit: BoxFit.cover)
+                    : const Icon(Icons.image_outlined, color: SketchColors.photo),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tagTitle, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: SketchColors.ink)),
+                    const SizedBox(height: 4),
+                    Text(
+                      p.buildFilename(i),
+                      style: const TextStyle(fontSize: 11, color: SketchColors.muted, fontFamily: 'monospace'),
+                    ),
+                  ],
+                ),
+              ),
+              if (!_multiSelectMode) ...[
+                IconButton(
+                  tooltip: '修改标签',
+                  icon: const Icon(Icons.sell_outlined, size: 19, color: SketchColors.photo),
+                  onPressed: () => _editPhotoTagsDialog(p),
+                ),
+                IconButton(
+                  tooltip: '删除照片',
+                  icon: const Icon(Icons.delete_outline, size: 19, color: SketchColors.muted),
+                  onPressed: () => _confirmDeletePhoto(p),
+                ),
               ],
-            ),
+            ],
           ),
         );
       },
@@ -2535,9 +2643,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: selected ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
-                width: selected ? 2.5 : 1,
+                color: selected ? SketchColors.photo : SketchColors.stroke,
+                width: selected ? 2.5 : 1.3,
               ),
+              boxShadow: const [
+                BoxShadow(color: SketchColors.shadow, offset: Offset(2, 2), blurRadius: 0),
+              ],
             ),
             clipBehavior: Clip.antiAlias,
             child: Stack(
@@ -2547,8 +2658,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   Image.file(File(p.localPath!), fit: BoxFit.cover)
                 else
                   const ColoredBox(
-                    color: Color(0xFFF4F4F5),
-                    child: Center(child: Icon(Icons.image_outlined, color: Color(0xFF71717A))),
+                    color: SketchColors.photoSoft,
+                    child: Center(child: Icon(Icons.image_outlined, color: SketchColors.photo)),
                   ),
                 Positioned(
                   left: 0,
@@ -2556,12 +2667,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   bottom: 0,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                    color: Colors.black54,
+                    color: SketchColors.darkCanvas.withValues(alpha: 0.72),
                     child: Text(
                       tagTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 10),
+                      style: const TextStyle(color: SketchColors.surface, fontSize: 10, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ),
@@ -2571,7 +2682,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     right: 6,
                     child: Icon(
                       selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                      color: selected ? Colors.white : Colors.white70,
+                      color: selected ? SketchColors.photoSoft : Colors.white70,
                       size: 20,
                     ),
                   ),
@@ -2598,26 +2709,21 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       itemBuilder: (context, idx) {
         final folder = folders[idx];
         final items = grouped[folder]!;
-        return Material(
-          color: Colors.white,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Color(0xFFE4E4E7)),
-          ),
+        return SketchCard(
+          accentStripeColor: SketchColors.photo,
           child: ExpansionTile(
             initiallyExpanded: folders.length <= 4,
-            leading: const Icon(Icons.folder_outlined, size: 20),
-            title: Text(folder, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            subtitle: Text('${items.length} 张照片', style: const TextStyle(fontSize: 11, color: Color(0xFF52525B))),
+            leading: const Icon(Icons.folder_outlined, size: 20, color: SketchColors.photo),
+            title: Text(folder, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: SketchColors.ink)),
+            subtitle: Text('${items.length} 张照片', style: const TextStyle(fontSize: 11, color: SketchColors.muted)),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(
-                  onPressed: () => _exportAndSharePhotos(items),
+                  onPressed: _exporting ? null : () => _exportAndSharePhotos(items),
                   child: const Text('导出', style: TextStyle(fontSize: 12)),
                 ),
-                const Icon(Icons.expand_more, size: 18),
+                const Icon(Icons.expand_more, size: 18, color: SketchColors.muted),
               ],
             ),
             children: [
@@ -2634,13 +2740,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           width: 68,
                           height: 68,
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF4F4F5),
+                            color: SketchColors.photoSoft,
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: SketchColors.softLine, width: 1.1),
                           ),
                           clipBehavior: Clip.antiAlias,
                           child: (items[i].localPath != null && File(items[i].localPath!).existsSync())
                               ? Image.file(File(items[i].localPath!), fit: BoxFit.cover)
-                              : const Icon(Icons.image_outlined, color: Color(0xFF71717A)),
+                              : const Icon(Icons.image_outlined, color: SketchColors.photo),
                         ),
                       ),
                   ],
@@ -2664,25 +2771,25 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('标签模板', style: TextStyle(fontSize: 13, color: Color(0xFF52525B), fontWeight: FontWeight.w500)),
+            const Text('标签模板', style: TextStyle(fontSize: 13, color: SketchColors.muted, fontWeight: FontWeight.w700)),
             Wrap(
               spacing: 6,
               children: [
                 OutlinedButton.icon(
                   onPressed: _showCreateTemplateDialog,
-                  icon: const Icon(Icons.add, size: 14),
+                  icon: const Icon(Icons.add, size: 14, color: SketchColors.photo),
                   label: const Text('新建', style: TextStyle(fontSize: 12)),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
                 ),
                 OutlinedButton.icon(
                   onPressed: _importTemplate,
-                  icon: const Icon(Icons.upload, size: 14),
+                  icon: const Icon(Icons.upload, size: 14, color: SketchColors.lan),
                   label: const Text('导入', style: TextStyle(fontSize: 12)),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
                 ),
                 OutlinedButton.icon(
                   onPressed: tpl == null ? null : _exportTemplate,
-                  icon: const Icon(Icons.download, size: 14),
+                  icon: const Icon(Icons.download, size: 14, color: SketchColors.notes),
                   label: const Text('导出', style: TextStyle(fontSize: 12)),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
                 ),
@@ -2692,20 +2799,25 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         ),
         const SizedBox(height: 10),
         if (st.tagTemplates.isEmpty)
-          Container(
+          SketchCard(
+            accentStripeColor: SketchColors.photo,
             padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE4E4E7)),
-            ),
             child: Column(
               children: [
-                const Text('暂无标签模板', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                const SketchIconBadge(
+                  icon: Icons.sell_outlined,
+                  color: SketchColors.photo,
+                  fillColor: SketchColors.photoSoft,
+                  size: 46,
+                  iconSize: 22,
+                ),
+                const SizedBox(height: 10),
+                const Text('暂无标签模板', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: SketchColors.ink)),
                 const SizedBox(height: 6),
-                const Text('可自由新建任意层级的标签模板，或导入已有 .json 模板', style: TextStyle(fontSize: 12, color: Color(0xFF52525B))),
+                const Text('可自由新建任意层级的标签模板，或导入已有 .json 模板', style: TextStyle(fontSize: 12, color: SketchColors.muted)),
                 const SizedBox(height: 14),
                 FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: SketchColors.photo),
                   onPressed: _showCreateTemplateDialog,
                   icon: const Icon(Icons.add, size: 16),
                   label: const Text('新建标签模板'),
@@ -2724,13 +2836,18 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   child: InputChip(
                     label: Text(
                       '${entry.value.name} (${entry.value.levelCount}级)',
-                      style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46)),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: active ? Colors.white : SketchColors.ink,
+                      ),
                     ),
                     selected: active,
-                    selectedColor: const Color(0xFF18181B),
-                    backgroundColor: Colors.white,
+                    selectedColor: SketchColors.photo,
+                    backgroundColor: SketchColors.surface,
+                    side: BorderSide(color: active ? SketchColors.photo : SketchColors.softLine, width: 1.2),
                     showCheckmark: false,
-                    deleteIcon: Icon(Icons.close, size: 15, color: active ? Colors.white70 : const Color(0xFF71717A)),
+                    deleteIcon: Icon(Icons.close, size: 15, color: active ? Colors.white70 : SketchColors.muted),
                     onDeleted: () => _confirmDeleteTemplate(entry.key, entry.value.name),
                     onSelected: (_) => st.switchTagTemplate(entry.key),
                   ),
@@ -2752,7 +2869,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               children: [
                 Text(
                   '树状层级配置（共 ${tpl.levelCount} 级）',
-                  style: const TextStyle(fontSize: 13, color: Color(0xFF52525B), fontWeight: FontWeight.w500),
+                  style: const TextStyle(fontSize: 13, color: SketchColors.muted, fontWeight: FontWeight.w700),
                 ),
                 TextButton.icon(
                   onPressed: _showAddLevelDialog,
@@ -2768,21 +2885,20 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   final v = i < st.selectedTags.length ? st.selectedTags[i].trim() : '';
                   if (v.isNotEmpty) activePath.add(v);
                 }
-                return Container(
+                return SketchCard(
                   margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF4F4F5),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+                  color: SketchColors.photoSoft,
+                  borderColor: SketchColors.photo,
+                  radius: 12,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   child: Row(
                     children: [
-                      const Icon(Icons.account_tree_outlined, size: 14, color: Color(0xFF52525B)),
-                      const SizedBox(width: 6),
+                      const Icon(Icons.account_tree_outlined, size: 15, color: SketchColors.photo),
+                      const SizedBox(width: 7),
                       Expanded(
                         child: Text(
                           activePath.isEmpty ? '当前路径：未选中节点（点击下方标签切换分支，长按标签可重命名）' : '当前路径：${activePath.join(' › ')}',
-                          style: const TextStyle(fontSize: 12, color: Color(0xFF27272A), fontWeight: FontWeight.w500),
+                          style: const TextStyle(fontSize: 12, color: SketchColors.ink, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -2806,14 +2922,10 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                           ? '（所属：${ancestorPath.join(' / ')}）'
                           : '';
 
-                  return Container(
+                  return SketchCard(
                     margin: const EdgeInsets.only(bottom: 12),
+                    accentStripeColor: SketchColors.photo,
                     padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFE4E4E7)),
-                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -2822,20 +2934,20 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             Expanded(
                               child: Text(
                                 '${lvl + 1}级 · ${levelItem.name}$subtitle',
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: SketchColors.ink),
                               ),
                             ),
                             IconButton(
                               tooltip: '重命名层级',
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.edit_outlined, size: 17, color: Color(0xFF52525B)),
+                              icon: const Icon(Icons.edit_outlined, size: 17, color: SketchColors.muted),
                               onPressed: () => _showRenameLevelDialog(lvl),
                             ),
                             if (tpl.levelCount > 1)
                               IconButton(
                                 tooltip: '删除层级',
                                 visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.delete_outline, size: 17, color: Colors.redAccent),
+                                icon: const Icon(Icons.delete_outline, size: 17, color: SketchColors.danger),
                                 onPressed: () => _confirmDeleteLevel(lvl),
                               ),
                             TextButton(
@@ -2844,8 +2956,9 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                 padding: const EdgeInsets.symmetric(horizontal: 8),
                                 minimumSize: Size.zero,
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                foregroundColor: SketchColors.photo,
                               ),
-                              child: const Text('+ 标签', style: TextStyle(fontSize: 12)),
+                              child: const Text('+ 标签', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                             ),
                           ],
                         ),
@@ -2868,7 +2981,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                 Expanded(
                                   child: Text(
                                     levelItem.shared ? '跨分支通用（所有上级共用）' : '树状归属（仅属于当前上级分支）',
-                                    style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                                    style: const TextStyle(fontSize: 11, color: SketchColors.muted),
                                   ),
                                 ),
                               ],
@@ -2881,7 +2994,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                               missingParent != null
                                   ? '请先在上一级添加并选中「$missingParent」后再添加子标签'
                                   : '当前分支暂无标签，点击右上角「+ 标签」添加',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
+                              style: const TextStyle(fontSize: 12, color: SketchColors.muted),
                             ),
                           )
                         else
@@ -2897,17 +3010,22 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                     t,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: selected ? Colors.white : const Color(0xFF18181B),
+                                      fontWeight: FontWeight.w600,
+                                      color: selected ? Colors.white : SketchColors.ink,
                                     ),
                                   ),
                                   selected: selected,
                                   showCheckmark: false,
-                                  selectedColor: const Color(0xFF18181B),
-                                  backgroundColor: const Color(0xFFF4F4F5),
+                                  selectedColor: SketchColors.photo,
+                                  backgroundColor: SketchColors.paper,
+                                  side: BorderSide(
+                                    color: selected ? SketchColors.photo : SketchColors.softLine,
+                                    width: 1.1,
+                                  ),
                                   deleteIcon: Icon(
                                     Icons.close,
                                     size: 15,
-                                    color: selected ? Colors.white70 : const Color(0xFF52525B),
+                                    color: selected ? Colors.white70 : SketchColors.muted,
                                   ),
                                   onSelected: (_) => st.selectTag(lvl, t),
                                   onDeleted: () => _confirmDeleteTag(lvl, t),
@@ -2968,26 +3086,29 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     style: TextStyle(
                       fontSize: 12,
                       fontFamily: 'monospace',
-                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFF71717A),
+                      color: isOnSelectedBranch ? SketchColors.photo : SketchColors.muted,
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFFF4F4F5),
+                      color: isOnSelectedBranch ? SketchColors.photo : SketchColors.paper,
                       borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: isOnSelectedBranch ? SketchColors.photo : SketchColors.softLine,
+                      ),
                     ),
                     child: Text(
                       node.name,
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: isOnSelectedBranch ? FontWeight.w600 : FontWeight.normal,
-                        color: isOnSelectedBranch ? Colors.white : const Color(0xFF18181B),
+                        fontWeight: isOnSelectedBranch ? FontWeight.w700 : FontWeight.w500,
+                        color: isOnSelectedBranch ? Colors.white : SketchColors.ink,
                       ),
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(levelTag, style: const TextStyle(fontSize: 11, color: Color(0xFF71717A))),
+                  Text(levelTag, style: const TextStyle(fontSize: 11, color: SketchColors.muted)),
                 ],
               ),
             ),
@@ -3002,22 +3123,18 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
     walk(tpl.tree, const []);
 
-    return Container(
+    return SketchCard(
       margin: const EdgeInsets.only(top: 4, bottom: 16),
+      accentStripeColor: SketchColors.lan,
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE4E4E7)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Row(
             children: [
-              Icon(Icons.account_tree_outlined, size: 15, color: Color(0xFF52525B)),
+              Icon(Icons.account_tree_outlined, size: 15, color: SketchColors.lan),
               SizedBox(width: 6),
-              Text('树状结构总览（点击节点定位分支）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF52525B))),
+              Text('树状结构总览（点击节点定位分支）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SketchColors.muted)),
             ],
           ),
           const SizedBox(height: 8),
@@ -3039,28 +3156,25 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       children: [
         _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
         const SizedBox(height: 12),
-        Material(
-          color: Colors.white,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFE4E4E7)),
-          ),
+        SketchCard(
+          accentStripeColor: SketchColors.photo,
           child: Column(
             children: [
               RadioListTile<bool>(
                 value: true,
                 groupValue: _nestedExport,
-                title: const Text('层级目录压缩包 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                subtitle: Text(nestedPreview, style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
+                activeColor: SketchColors.photo,
+                title: const Text('层级目录压缩包 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                subtitle: Text(nestedPreview, style: const TextStyle(fontSize: 12, color: SketchColors.muted)),
                 onChanged: (v) => setState(() => _nestedExport = v ?? true),
               ),
               const Divider(height: 1),
               RadioListTile<bool>(
                 value: false,
                 groupValue: _nestedExport,
-                title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                subtitle: Text(flatPreview, style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
+                activeColor: SketchColors.photo,
+                title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                subtitle: Text(flatPreview, style: const TextStyle(fontSize: 12, color: SketchColors.muted)),
                 onChanged: (v) => setState(() => _nestedExport = v ?? false),
               ),
             ],
@@ -3069,24 +3183,30 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         const SizedBox(height: 16),
         if (_exportStatus != null) ...[
           Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(
-              children: [
-                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                const SizedBox(width: 10),
-                Expanded(child: Text(_exportStatus!, style: const TextStyle(fontSize: 12, color: Color(0xFF3F3F46)))),
-              ],
+            padding: const EdgeInsets.only(bottom: 12),
+            child: SketchLoadingBanner(
+              label: _exportStatus!,
+              progress: _exportProgress,
+              accentColor: SketchColors.photo,
+              fillColor: SketchColors.photoSoft,
             ),
           ),
         ],
         FilledButton(
-          style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 46),
+            backgroundColor: SketchColors.photo,
+          ),
           onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSharePhotos(photos),
           child: Text(_exporting ? '正在打包...' : '导出 ${photos.length} 张归档照片 (.zip)'),
         ),
         const SizedBox(height: 10),
         FilledButton.tonalIcon(
-          style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 46),
+            backgroundColor: SketchColors.lanSoft,
+            foregroundColor: SketchColors.lan,
+          ),
           onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSendViaLan(photos),
           icon: const Icon(Icons.wifi_tethering_rounded, size: 18),
           label: const Text('打包并通过局域网发送至电脑'),
@@ -3095,7 +3215,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(minimumSize: const Size(0, 46)),
           onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSaveToFileManager(photos),
-          icon: const Icon(Icons.folder_copy_outlined, size: 18),
+          icon: const Icon(Icons.folder_copy_outlined, size: 18, color: SketchColors.files),
           label: const Text('打包并存入文件管理'),
         ),
       ],

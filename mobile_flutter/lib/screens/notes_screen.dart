@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/lan_service.dart';
 import '../state/app_state.dart';
+import '../theme/sketch_theme.dart';
+import '../widgets/sketch_widgets.dart';
 import 'lan_screen.dart';
 
 class NotesScreen extends StatefulWidget {
@@ -28,6 +30,7 @@ class _NotesScreenState extends State<NotesScreen> {
   late String _filter = widget.initialFilter;
   bool _currentProjectOnly = false;
   String _searchQuery = '';
+  String? _sendingNoteId;
 
   @override
   void initState() {
@@ -68,8 +71,8 @@ class _NotesScreenState extends State<NotesScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: SketchColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => SafeArea(
           child: Padding(
@@ -79,11 +82,23 @@ class _NotesScreenState extends State<NotesScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    editing == null ? '新建便签' : '编辑便签',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  Row(
+                    children: [
+                      const SketchIconBadge(
+                        icon: Icons.sticky_note_2_outlined,
+                        color: SketchColors.notes,
+                        fillColor: SketchColors.notesSoft,
+                        size: 32,
+                        iconSize: 17,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        editing == null ? '新建便签' : '编辑便签',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: SketchColors.ink),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   TextField(
                     controller: titleCtrl,
                     autofocus: editing == null,
@@ -91,7 +106,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     onChanged: (_) {
                       if (errorMsg != null) setModalState(() => errorMsg = null);
                     },
-                    decoration: const InputDecoration(hintText: '标题', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(hintText: '标题'),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -101,7 +116,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     onChanged: (_) {
                       if (errorMsg != null) setModalState(() => errorMsg = null);
                     },
-                    decoration: const InputDecoration(hintText: '现场记录内容（IP、端口、账号、整改事项...）', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(hintText: '现场记录内容（IP、端口、账号、整改事项...）'),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
@@ -110,7 +125,6 @@ class _NotesScreenState extends State<NotesScreen> {
                     decoration: const InputDecoration(
                       labelText: '关联项目',
                       isDense: true,
-                      border: OutlineInputBorder(),
                     ),
                     items: projectChoices
                         .map(
@@ -125,16 +139,19 @@ class _NotesScreenState extends State<NotesScreen> {
                   CheckboxListTile(
                     value: isTodo,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('标记为待办事项', style: TextStyle(fontSize: 14)),
+                    title: const Text('标记为待办事项', style: TextStyle(fontSize: 14, color: SketchColors.ink)),
                     onChanged: (v) => setModalState(() => isTodo = v ?? false),
                   ),
                   if (errorMsg != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(errorMsg!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
+                      child: Text(errorMsg!, style: const TextStyle(fontSize: 12, color: SketchColors.danger)),
                     ),
                   FilledButton(
-                    style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 44),
+                      backgroundColor: SketchColors.notes,
+                    ),
                     onPressed: () {
                       final t = titleCtrl.text.trim();
                       final b = bodyCtrl.text.trim();
@@ -174,6 +191,7 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _sendNoteToLan(NoteItem note) async {
+    if (_sendingNoteId != null) return;
     final dev = widget.appState.activeLanDevice;
     if (dev == null) {
       _toast('请先在「局域网传输」中连接 Windows 终端');
@@ -182,6 +200,7 @@ class _NotesScreenState extends State<NotesScreen> {
       );
       return;
     }
+    setState(() => _sendingNoteId = note.id);
     final content = note.body.isEmpty ? note.title : '${note.title}\n${note.body}';
     try {
       final sent = await _lan.sendText(
@@ -193,6 +212,8 @@ class _NotesScreenState extends State<NotesScreen> {
       _toast('已发送至 ${dev.name}');
     } catch (_) {
       _toast('发送失败：无法连接 ${dev.name}');
+    } finally {
+      if (mounted) setState(() => _sendingNoteId = null);
     }
   }
 
@@ -200,12 +221,12 @@ class _NotesScreenState extends State<NotesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除便签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: const Text('删除便签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         content: Text('确认删除便签「${note.title}」？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: SketchColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
@@ -223,6 +244,7 @@ class _NotesScreenState extends State<NotesScreen> {
               duration: const Duration(seconds: 4),
               action: SnackBarAction(
                 label: '撤销',
+                textColor: SketchColors.notesSoft,
                 onPressed: () => widget.appState.restoreNote(removed),
               ),
             ),
@@ -249,206 +271,219 @@ class _NotesScreenState extends State<NotesScreen> {
           ..sort((a, b) {
             final pinCmp = (b.pinned ? 1 : 0).compareTo(a.pinned ? 1 : 0);
             if (pinCmp != 0) return pinCmp;
-            // Push completed todos below unfinished items
             final doneCmp = (a.done ? 1 : 0).compareTo(b.done ? 1 : 0);
             return doneCmp;
           });
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('便签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            title: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.sticky_note_2_outlined, size: 19, color: SketchColors.notes),
+                SizedBox(width: 7),
+                Text('便签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ],
+            ),
             actions: [
               IconButton(
                 tooltip: '新建便签',
-                icon: const Icon(Icons.add),
+                icon: const Icon(Icons.add_circle_outline, color: SketchColors.notes),
                 onPressed: () => _openComposer(),
               ),
             ],
           ),
-          body: Column(
-            children: [
-              // Live Search Bar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                          )
-                        : null,
-                    hintText: '搜索便签标题、内容或项目...',
-                    filled: true,
-                    fillColor: Colors.white,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
+          body: SketchPaperBackground(
+            child: Column(
+              children: [
+                // Live Search Bar
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search, size: 18, color: SketchColors.muted),
+                      suffixIcon: _searchQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            )
+                          : null,
+                      hintText: '搜索便签标题、内容或项目...',
+                      isDense: true,
                     ),
                   ),
                 ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Row(
-                  children: [
-                    _chip('all', '全部'),
-                    const SizedBox(width: 6),
-                    _chip('todo', '待办'),
-                    const SizedBox(width: 6),
-                    _chip('pending', '未完成'),
-                    const SizedBox(width: 6),
-                    _chip('pinned', '置顶'),
-                    const SizedBox(width: 10),
-                    FilterChip(
-                      label: Text(
-                        '仅当前项目',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: _currentProjectOnly ? Colors.white : const Color(0xFF3F3F46),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Row(
+                    children: [
+                      _chip('all', '全部'),
+                      const SizedBox(width: 6),
+                      _chip('todo', '待办'),
+                      const SizedBox(width: 6),
+                      _chip('pending', '未完成'),
+                      const SizedBox(width: 6),
+                      _chip('pinned', '置顶'),
+                      const SizedBox(width: 10),
+                      FilterChip(
+                        label: Text(
+                          '仅当前项目',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _currentProjectOnly ? Colors.white : SketchColors.ink,
+                          ),
                         ),
+                        selected: _currentProjectOnly,
+                        selectedColor: SketchColors.lan,
+                        backgroundColor: SketchColors.surface,
+                        side: BorderSide(
+                          color: _currentProjectOnly ? SketchColors.lan : SketchColors.softLine,
+                          width: 1.2,
+                        ),
+                        showCheckmark: false,
+                        onSelected: (v) => setState(() => _currentProjectOnly = v),
                       ),
-                      selected: _currentProjectOnly,
-                      selectedColor: const Color(0xFF18181B),
-                      backgroundColor: Colors.white,
-                      showCheckmark: false,
-                      onSelected: (v) => setState(() => _currentProjectOnly = v),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: list.isEmpty
-                    ? Center(
-                        child: Text(
-                          _searchQuery.isNotEmpty ? '没有匹配的便签' : '暂无便签，点击右上角 + 新建',
-                          style: const TextStyle(color: Color(0xFF52525B), fontSize: 13),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.all(16),
-                        itemCount: list.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (context, i) {
-                          final n = list[i];
-                          return Material(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(14),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(14),
+                Expanded(
+                  child: list.isEmpty
+                      ? SketchEmptyState(
+                          icon: Icons.sticky_note_2_outlined,
+                          color: SketchColors.notes,
+                          fillColor: SketchColors.notesSoft,
+                          message: _searchQuery.isNotEmpty ? '没有匹配的便签' : '暂无便签，点击右上角 + 新建',
+                          action: _searchQuery.isEmpty
+                              ? OutlinedButton.icon(
+                                  onPressed: () => _openComposer(),
+                                  icon: const Icon(Icons.add, size: 16, color: SketchColors.notes),
+                                  label: const Text('新建第一条便签'),
+                                )
+                              : null,
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: list.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 11),
+                          itemBuilder: (context, i) {
+                            final n = list[i];
+                            final isSending = _sendingNoteId == n.id;
+                            return SketchCard(
+                              borderColor: n.pinned ? SketchColors.notes : SketchColors.stroke,
+                              accentStripeColor: n.pinned
+                                  ? SketchColors.notes
+                                  : (n.isTodo && !n.done ? SketchColors.lan : SketchColors.softLine),
+                              padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
                               onTap: () => _openComposer(editing: n),
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: n.pinned ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
-                                  ),
-                                ),
-                                padding: const EdgeInsets.fromLTRB(12, 12, 8, 10),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        if (n.isTodo)
-                                          Checkbox(
-                                            value: n.done,
-                                            onChanged: (_) => widget.appState.toggleNoteDone(n.id),
-                                          ),
-                                        Expanded(
-                                          child: Padding(
-                                            padding: const EdgeInsets.only(top: 4),
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  n.title,
-                                                  style: TextStyle(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w600,
-                                                    decoration: n.done ? TextDecoration.lineThrough : null,
-                                                    color: n.done ? const Color(0xFF71717A) : const Color(0xFF18181B),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      if (n.isTodo)
+                                        Checkbox(
+                                          value: n.done,
+                                          onChanged: (_) => widget.appState.toggleNoteDone(n.id),
+                                        ),
+                                      Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(top: 4),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                n.title,
+                                                style: TextStyle(
+                                                  fontSize: 14.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  decoration: n.done ? TextDecoration.lineThrough : null,
+                                                  color: n.done ? SketchColors.muted : SketchColors.ink,
+                                                ),
+                                              ),
+                                              if (n.body.isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                SelectableText(
+                                                  n.body,
+                                                  style: const TextStyle(
+                                                    fontSize: 13,
+                                                    color: SketchColors.ink,
+                                                    height: 1.48,
                                                   ),
                                                 ),
-                                                if (n.body.isNotEmpty) ...[
-                                                  const SizedBox(height: 4),
-                                                  SelectableText(
-                                                    n.body,
-                                                    style: const TextStyle(fontSize: 13, color: Color(0xFF3F3F46), height: 1.45),
-                                                  ),
-                                                ],
                                               ],
-                                            ),
+                                            ],
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            '${n.project.isNotEmpty ? '${n.project} · ' : ''}${n.updatedAt}',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
-                                          ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${n.project.isNotEmpty ? '${n.project} · ' : ''}${n.updatedAt}',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11, color: SketchColors.muted),
                                         ),
-                                        IconButton(
-                                          tooltip: '复制内容',
-                                          visualDensity: VisualDensity.compact,
-                                          icon: const Icon(Icons.copy_outlined, size: 18, color: Color(0xFF52525B)),
-                                          onPressed: () {
-                                            final copyText = n.body.isEmpty ? n.title : '${n.title}\n${n.body}';
-                                            Clipboard.setData(ClipboardData(text: copyText));
-                                            _toast('已复制便签内容');
-                                          },
+                                      ),
+                                      IconButton(
+                                        tooltip: '复制内容',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.copy_outlined, size: 18, color: SketchColors.muted),
+                                        onPressed: () {
+                                          final copyText = n.body.isEmpty ? n.title : '${n.title}\n${n.body}';
+                                          Clipboard.setData(ClipboardData(text: copyText));
+                                          _toast('已复制便签内容');
+                                        },
+                                      ),
+                                      IconButton(
+                                        tooltip: '通过局域网发送',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: isSending
+                                            ? const NestedSquareLoader(
+                                                size: 16,
+                                                outerColor: SketchColors.lan,
+                                                innerColor: SketchColors.notes,
+                                                strokeWidth: 1.8,
+                                              )
+                                            : const Icon(Icons.wifi_tethering_rounded, size: 18, color: SketchColors.lan),
+                                        onPressed: isSending ? null : () => _sendNoteToLan(n),
+                                      ),
+                                      IconButton(
+                                        tooltip: n.pinned ? '取消置顶' : '置顶',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: Icon(
+                                          n.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                                          size: 18,
+                                          color: n.pinned ? SketchColors.notes : SketchColors.muted,
                                         ),
-                                        IconButton(
-                                          tooltip: '通过局域网发送',
-                                          visualDensity: VisualDensity.compact,
-                                          icon: const Icon(Icons.wifi_tethering_rounded, size: 18, color: Color(0xFF52525B)),
-                                          onPressed: () => _sendNoteToLan(n),
-                                        ),
-                                        IconButton(
-                                          tooltip: n.pinned ? '取消置顶' : '置顶',
-                                          visualDensity: VisualDensity.compact,
-                                          icon: Icon(
-                                            n.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                                            size: 18,
-                                            color: n.pinned ? const Color(0xFF18181B) : const Color(0xFF71717A),
-                                          ),
-                                          onPressed: () => widget.appState.toggleNotePin(n.id),
-                                        ),
-                                        IconButton(
-                                          tooltip: '删除便签',
-                                          visualDensity: VisualDensity.compact,
-                                          icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFF71717A)),
-                                          onPressed: () => _confirmDeleteNote(n),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
+                                        onPressed: () => widget.appState.toggleNotePin(n.id),
+                                      ),
+                                      IconButton(
+                                        tooltip: '删除便签',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.delete_outline, size: 18, color: SketchColors.muted),
+                                        onPressed: () => _confirmDeleteNote(n),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -458,10 +493,18 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget _chip(String key, String label) {
     final active = _filter == key;
     return ChoiceChip(
-      label: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46))),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: active ? Colors.white : SketchColors.ink,
+        ),
+      ),
       selected: active,
-      selectedColor: const Color(0xFF18181B),
-      backgroundColor: Colors.white,
+      selectedColor: SketchColors.notes,
+      backgroundColor: SketchColors.surface,
+      side: BorderSide(color: active ? SketchColors.notes : SketchColors.softLine, width: 1.2),
       showCheckmark: false,
       onSelected: (_) => setState(() => _filter = key),
     );

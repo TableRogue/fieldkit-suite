@@ -107,7 +107,10 @@ class FileStorageService {
       await for (final entity in docs.list(followLinks: false)) {
         if (entity is File) {
           final lower = entity.path.toLowerCase();
-          if (lower.endsWith('.zip') || lower.endsWith('_标签模板.json') || lower.contains('fieldkit_全量备份_')) {
+          if (lower.endsWith('.zip') ||
+              lower.endsWith('_标签模板.json') ||
+              lower.contains('fieldkit_全量备份_') ||
+              lower.contains('小华实施_全量备份_')) {
             try {
               eBytes += await entity.length();
               eCount++;
@@ -137,7 +140,10 @@ class FileStorageService {
     await for (final entity in docs.list(followLinks: false)) {
       if (entity is File) {
         final lower = entity.path.toLowerCase();
-        if (lower.endsWith('.zip') || lower.endsWith('_标签模板.json') || lower.contains('fieldkit_全量备份_')) {
+        if (lower.endsWith('.zip') ||
+            lower.endsWith('_标签模板.json') ||
+            lower.contains('fieldkit_全量备份_') ||
+            lower.contains('小华实施_全量备份_')) {
           try {
             await entity.delete();
             deleted++;

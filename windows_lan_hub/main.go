@@ -25,11 +25,11 @@ import (
 	"time"
 )
 
-//go:embed web/index.html
+//go:embed web/index.html web/icon.png
 var webFS embed.FS
 
 const (
-	appVersion    = "0.1.3"
+	appVersion    = "0.1.4"
 	discoverPort  = 8766
 	beaconPort    = 8767
 	discoverMagic = "FIELDKIT_DISCOVER"
@@ -597,6 +597,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (h *HubServer) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", h.handleIndex)
+	mux.HandleFunc("/icon.png", h.handleIcon)
 	mux.HandleFunc("/api/info", h.withCORS(h.handleInfo))
 	mux.HandleFunc("/api/items", h.withCORS(h.handleItems))
 	mux.HandleFunc("/api/items/", h.withCORS(h.handleItemDelete))
@@ -608,6 +609,21 @@ func (h *HubServer) Routes() http.Handler {
 	mux.HandleFunc("/api/open-dir", h.withCORS(h.handleOpenDir))
 	mux.HandleFunc("/api/events", h.withCORS(h.handleSSE))
 	return mux
+}
+
+func (h *HubServer) handleIcon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	data, err := webFS.ReadFile("web/icon.png")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
 }
 
 func (h *HubServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -827,7 +843,7 @@ func (h *HubServer) handleDownloadAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zipName := fmt.Sprintf("FieldKit_收发文件_%s.zip", time.Now().Format("20060102_150405"))
+	zipName := fmt.Sprintf("小华实施_收发文件_%s.zip", time.Now().Format("20060102_150405"))
 	encoded := url.PathEscape(zipName)
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, zipName, encoded))
@@ -1156,7 +1172,7 @@ func pauseBeforeExitOnWindows() {
 func main() {
 	hostName, _ := os.Hostname()
 	if hostName == "" {
-		hostName = "Windows 实施终端"
+		hostName = "小华实施终端"
 	}
 
 	port := flag.Int("port", 8765, "HTTP listen port")
@@ -1168,7 +1184,7 @@ func main() {
 	ln, actualPort, err := bindHTTPListener(*port, 11)
 	if err != nil {
 		fmt.Printf("[错误] 无法监听端口 %d（及后续备用端口）: %v\n", *port, err)
-		fmt.Println("提示：请检查是否已启动另一个 FieldKit-LAN-Hub，或使用 -port 指定其他端口。")
+		fmt.Println("提示：请检查是否已启动另一个小华实施局域网终端，或使用 -port 指定其他端口。")
 		pauseBeforeExitOnWindows()
 		os.Exit(1)
 	}
@@ -1194,7 +1210,7 @@ func main() {
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", actualPort)
 
 	fmt.Println("========================================")
-	fmt.Printf("  工勘 · 局域网收发终端 v%s (%s)\n", appVersion, hub.deviceName)
+	fmt.Printf("  小华实施 · 局域网收发终端 v%s (%s)\n", appVersion, hub.deviceName)
 	if actualPort != *port {
 		fmt.Printf("  注意: 默认端口 %d 已被占用，已自动切换为 %d\n", *port, actualPort)
 	}

@@ -372,7 +372,17 @@ func TestQRCodeSVGAndPortFallbackAndGuards(t *testing.T) {
 		t.Fatalf("expected LAN remote IP to be rejected for open-dir")
 	}
 
-	// 4. Web UI sanity checks
+	// 4. Web UI & company icon sanity checks
+	iconResp, err := http.Get(srv.URL + "/icon.png")
+	if err != nil || iconResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /icon.png failed: err=%v status=%v", err, iconResp)
+	}
+	iconBytes, _ := io.ReadAll(iconResp.Body)
+	iconResp.Body.Close()
+	if !strings.Contains(iconResp.Header.Get("Content-Type"), "image/png") || len(iconBytes) < 100 || !bytes.HasPrefix(iconBytes, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("unexpected /icon.png response: ct=%q len=%d", iconResp.Header.Get("Content-Type"), len(iconBytes))
+	}
+
 	idxResp, err := http.Get(srv.URL + "/")
 	if err != nil || idxResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / failed: %v", err)
@@ -380,7 +390,18 @@ func TestQRCodeSVGAndPortFallbackAndGuards(t *testing.T) {
 	htmlBytes, _ := io.ReadAll(idxResp.Body)
 	idxResp.Body.Close()
 	html := string(htmlBytes)
-	for _, needle := range []string{"flex-shrink: 0", "<textarea", "/api/download-all", "/api/qr", "window.confirm", "xhr.upload.onprogress"} {
+	for _, needle := range []string{
+		"flex-shrink: 0",
+		"<textarea",
+		"/api/download-all",
+		"/api/qr",
+		"window.confirm",
+		"xhr.upload.onprogress",
+		"小华实施",
+		"#FAF6EE",
+		"nest-outer",
+		"/icon.png",
+	} {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("expected Web UI to contain %q", needle)
 		}

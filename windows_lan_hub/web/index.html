@@ -3,46 +3,87 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>工勘 · 局域网收发终端</title>
+  <title>小华实施 · 局域网收发终端</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
   <style>
     :root {
-      --bg: #F7F8FA;
-      --card: #FFFFFF;
-      --ink: #18181B;
-      --muted: #52525B;
-      --subtle: #71717A;
-      --line: #E4E4E7;
-      --ok: #10B981;
-      --warn: #F59E0B;
-      --danger: #DC2626;
+      --paper: #FAF6EE;
+      --surface: #FFFDF8;
+      --surface-soft: #F3ECE0;
+      --ink: #2B2723;
+      --muted: #665E54;
+      --subtle: #8C8276;
+      --stroke: #3F3932;
+      --line: #E3DACB;
+      --shadow: rgba(166, 138, 100, 0.16);
+      --lan: #3B6EA5;
+      --lan-soft: #E7F0FA;
+      --photo: #4E8C6F;
+      --photo-soft: #E5F2EA;
+      --notes: #D97E3A;
+      --notes-soft: #FBF0E4;
+      --files: #C45B56;
+      --files-soft: #FAEAE9;
+      --warn: #D98B2B;
+      --danger: #C44742;
+      --danger-soft: #FCE8E7;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: var(--bg);
+      background-color: var(--paper);
+      background-image: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 27px,
+        rgba(166, 138, 100, 0.12) 27px,
+        rgba(166, 138, 100, 0.12) 28px
+      );
       color: var(--ink);
       min-height: 100vh;
       display: flex;
       justify-content: center;
-      padding: 24px 16px 40px;
+      padding: 24px 16px 44px;
     }
-    .wrap { width: 100%; max-width: 820px; display: flex; flex-direction: column; gap: 16px; }
+    .wrap { width: 100%; max-width: 860px; display: flex; flex-direction: column; gap: 18px; }
+    .card {
+      background: var(--surface);
+      border: 1.8px solid var(--stroke);
+      border-radius: 18px;
+      box-shadow: 3px 3px 0 var(--shadow);
+      overflow: hidden;
+    }
     .header {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 16px;
       padding: 18px 20px;
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 14px;
+      border-top: 5px solid var(--lan);
     }
-    .header-left { flex: 1; min-width: 240px; }
-    .title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
-    .sub { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+    .header-left { flex: 1; min-width: 260px; }
+    .brand-row { display: flex; align-items: center; gap: 12px; }
+    .brand-logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      border: 1.5px solid var(--stroke);
+      background: var(--paper);
+      box-shadow: 2px 2px 0 var(--shadow);
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .brand-kicker {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--lan);
+      letter-spacing: 0.04em;
+    }
+    .title { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); margin-top: 1px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-top: 8px; line-height: 1.55; }
     .storage-row {
-      margin-top: 8px;
+      margin-top: 10px;
       display: flex;
       align-items: center;
       flex-wrap: wrap;
@@ -52,9 +93,11 @@
     }
     .storage-path {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      background: #F4F4F5;
-      padding: 2px 8px;
-      border-radius: 6px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      padding: 3px 9px;
+      border-radius: 7px;
+      color: var(--ink);
       word-break: break-all;
     }
     .addr-group { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
@@ -63,34 +106,38 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: #F4F4F5;
-      border: 1px solid var(--line);
+      background: var(--lan-soft);
+      border: 1.4px solid var(--lan);
       border-radius: 999px;
       padding: 7px 14px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 13px;
+      font-weight: 700;
+      color: var(--lan);
       cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
     }
-    .addr-pill:hover { background: #E4E4E7; }
+    .addr-pill:hover { background: #D9E8F8; transform: translate(-1px, -1px); }
     .conn-badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       font-size: 12px;
+      font-weight: 600;
       color: var(--muted);
-      background: #FAFAFA;
-      border: 1px solid var(--line);
+      background: var(--paper);
+      border: 1.2px solid var(--line);
       border-radius: 999px;
-      padding: 5px 10px;
+      padding: 5px 11px;
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); transition: background 0.2s; }
-    .dot.online { background: var(--ok); }
+    .dot.online { background: var(--photo); }
     .dot.reconnecting { background: var(--warn); }
     .dot.offline { background: var(--danger); }
     .addr-extras { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
     .addr-pill-sub {
-      background: #FAFAFA;
-      border: 1px solid var(--line);
+      background: var(--paper);
+      border: 1.2px solid var(--line);
       border-radius: 999px;
       padding: 4px 10px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -98,119 +145,147 @@
       color: var(--muted);
       cursor: pointer;
     }
-    .addr-pill-sub:hover { background: #E4E4E7; color: var(--ink); }
+    .addr-pill-sub:hover { border-color: var(--lan); color: var(--lan); background: var(--lan-soft); }
     .qr-panel {
       margin-top: 4px;
       display: none;
       align-items: center;
       gap: 14px;
-      background: #FAFAFA;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 12px 14px;
+      background: var(--paper);
+      border: 1.4px dashed var(--stroke);
+      border-radius: 14px;
+      padding: 13px 15px;
       width: 100%;
     }
     .qr-panel.open { display: flex; flex-wrap: wrap; }
     .qr-img {
       width: 128px;
       height: 128px;
-      border-radius: 8px;
-      border: 1px solid var(--line);
+      border-radius: 10px;
+      border: 1.5px solid var(--stroke);
       background: #fff;
       flex-shrink: 0;
     }
-    .qr-desc { font-size: 12px; color: var(--muted); line-height: 1.6; flex: 1; min-width: 180px; }
+    .qr-desc { font-size: 12.5px; color: var(--muted); line-height: 1.65; flex: 1; min-width: 180px; }
     .panel {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 16px;
       padding: 18px 20px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 13px;
     }
+    .panel-send { border-left: 5px solid var(--notes); }
+    .panel-list { border-left: 5px solid var(--photo); }
     .dropzone {
-      border: 1.5px dashed #D4D4D8;
-      border-radius: 12px;
-      padding: 22px 16px;
+      border: 1.8px dashed var(--lan);
+      background: linear-gradient(135deg, rgba(231, 240, 250, 0.52), rgba(251, 240, 228, 0.45));
+      border-radius: 14px;
+      padding: 24px 16px;
       text-align: center;
-      color: var(--muted);
-      font-size: 13px;
+      color: var(--ink);
+      font-size: 13.5px;
+      font-weight: 600;
       cursor: pointer;
       transition: all 0.15s ease;
     }
-    .dropzone.dragover { border-color: var(--ink); background: #F4F4F5; color: var(--ink); }
+    .dropzone-sub {
+      display: block;
+      margin-top: 5px;
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .dropzone:hover { border-color: var(--stroke); background: var(--lan-soft); }
+    .dropzone.dragover { border-color: var(--notes); background: var(--notes-soft); color: var(--ink); }
     .upload-progress {
       display: none;
       flex-direction: column;
-      gap: 6px;
-      padding: 10px 12px;
-      background: #FAFAFA;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      font-size: 12px;
+      gap: 7px;
+      padding: 11px 13px;
+      background: var(--lan-soft);
+      border: 1.4px solid var(--lan);
+      border-radius: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
     }
     .upload-progress.show { display: flex; }
+    .upload-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .upload-progress-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .upload-progress-left span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .progress-bar-bg {
       height: 6px;
-      background: #E4E4E7;
+      background: var(--surface);
+      border: 1px solid rgba(59, 110, 165, 0.35);
       border-radius: 999px;
       overflow: hidden;
     }
     .progress-bar-fill {
       height: 100%;
       width: 0%;
-      background: var(--ink);
+      background: linear-gradient(90deg, var(--lan), var(--notes));
       transition: width 0.1s linear;
     }
-    .text-row { display: flex; gap: 8px; align-items: flex-end; }
+    .text-row { display: flex; gap: 9px; align-items: flex-end; }
     .text-input {
       flex: 1;
-      border: 1px solid var(--line);
-      border-radius: 10px;
+      background: var(--paper);
+      border: 1.4px solid var(--line);
+      border-radius: 12px;
       padding: 10px 12px;
       font-size: 13px;
       font-family: inherit;
+      color: var(--ink);
       line-height: 1.5;
-      min-height: 44px;
+      min-height: 46px;
       max-height: 180px;
       resize: vertical;
       outline: none;
     }
-    .text-input:focus { border-color: var(--ink); }
-    .text-hint { font-size: 11px; color: var(--subtle); }
+    .text-input:focus { border-color: var(--lan); background: var(--surface); }
+    .text-hint { font-size: 11.5px; color: var(--subtle); }
     .btn {
-      background: var(--ink);
+      background: var(--lan);
       color: #fff;
-      border: none;
-      border-radius: 10px;
+      border: 1.5px solid var(--stroke);
+      border-radius: 12px;
       padding: 0 18px;
-      height: 44px;
+      height: 46px;
       font-size: 13px;
-      font-weight: 500;
+      font-weight: 700;
       cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      box-shadow: 2px 2px 0 var(--shadow);
+      transition: transform 0.1s ease, filter 0.15s ease;
     }
-    .btn:hover { background: #27272A; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn:hover:not(:disabled) { filter: brightness(1.06); transform: translate(-1px, -1px); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
     .btn-ghost {
-      background: #F4F4F5;
+      background: var(--surface);
       color: var(--ink);
-      border: 1px solid var(--line);
-      border-radius: 8px;
+      border: 1.3px solid var(--stroke);
+      border-radius: 9px;
       padding: 6px 11px;
       font-size: 12px;
+      font-weight: 600;
       cursor: pointer;
       text-decoration: none;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
+      transition: background 0.15s ease;
     }
-    .btn-ghost:hover { background: #E4E4E7; }
-    .btn-danger { color: var(--danger); }
-    .btn-danger:hover { background: #FEE2E2; border-color: #FCA5A5; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-soft); }
+    .btn-ghost:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-green { background: var(--photo-soft); border-color: var(--photo); color: var(--photo); }
+    .btn-green:hover:not(:disabled) { background: #D7ECDF; }
+    .btn-danger { color: var(--danger); border-color: rgba(196, 71, 66, 0.55); background: var(--surface); }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
     .list-header {
       display: flex;
       align-items: center;
@@ -218,41 +293,128 @@
       flex-wrap: wrap;
       gap: 8px;
     }
-    .list-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .list-title-wrap { display: flex; align-items: center; gap: 8px; }
+    .section-dot { width: 9px; height: 9px; border-radius: 3px; background: var(--photo); }
+    .list-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
     .list { display: flex; flex-direction: column; gap: 10px; }
     .item {
-      border: 1px solid var(--line);
-      border-radius: 12px;
+      border: 1.4px solid var(--line);
+      border-left: 4px solid var(--notes);
+      border-radius: 13px;
       padding: 12px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      background: #FAFAFA;
+      background: var(--paper);
     }
-    .item.from-local { background: #FFFFFF; border-color: #D4D4D8; }
+    .item.from-local {
+      background: var(--surface);
+      border-color: rgba(59, 110, 165, 0.45);
+      border-left-color: var(--lan);
+    }
     .item-main { min-width: 0; flex: 1; }
-    .item-meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .item-title { font-size: 13px; font-weight: 600; word-break: break-all; }
-    .item-text { font-size: 13px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.5; }
+    .item-meta { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sender-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--notes-soft);
+      color: var(--notes);
+      border: 1px solid rgba(217, 126, 58, 0.45);
+    }
+    .item.from-local .sender-tag {
+      background: var(--lan);
+      color: #fff;
+      border-color: var(--lan);
+    }
+    .item-title { font-size: 13.5px; font-weight: 700; word-break: break-all; color: var(--ink); }
+    .item-text {
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      line-height: 1.5;
+      color: var(--ink);
+    }
     .actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .empty { text-align: center; padding: 36px 0; font-size: 13px; color: var(--muted); }
+    .empty {
+      text-align: center;
+      padding: 36px 12px;
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
     .toast {
       position: fixed;
       bottom: 24px;
       left: 50%;
       transform: translateX(-50%);
       background: var(--ink);
-      color: #fff;
+      color: var(--surface);
+      border: 1.4px solid var(--stroke);
       padding: 9px 18px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s;
       z-index: 999;
+      box-shadow: 2px 3px 0 rgba(0, 0, 0, 0.16);
     }
     .toast.show { opacity: 1; }
+
+    /* Loader 4 · 双框交错 (Nested Tumbling Squares) */
+    .nest-loader {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .nest-loader.lg { width: 32px; height: 32px; }
+    .nest-loader .nest-outer {
+      fill: none;
+      stroke: var(--lan);
+      stroke-width: 2.2;
+      stroke-linejoin: round;
+      transform-origin: 18px 18px;
+      animation: nest-outer 2.1s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+    }
+    .nest-loader .nest-inner {
+      fill: rgba(217, 126, 58, 0.22);
+      stroke: var(--notes);
+      stroke-width: 2.0;
+      stroke-linejoin: round;
+      transform-origin: 18px 18px;
+      animation: nest-inner 2.1s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+    }
+    .nest-loader.invert .nest-outer { stroke: #FFFFFF; }
+    .nest-loader.invert .nest-inner { fill: rgba(251, 240, 228, 0.28); stroke: #FBF0E4; }
+    @keyframes nest-outer {
+      0%   { transform: rotate(0deg) scale(1); }
+      20%  { transform: rotate(45deg) scale(0.92); }
+      40%  { transform: rotate(90deg) scale(1); }
+      50%  { transform: rotate(90deg) scale(1); }
+      70%  { transform: rotate(135deg) scale(0.92); }
+      90%  { transform: rotate(180deg) scale(1); }
+      100% { transform: rotate(180deg) scale(1); }
+    }
+    @keyframes nest-inner {
+      0%   { transform: rotate(45deg) scale(0.74); }
+      20%  { transform: rotate(0deg) scale(0.98); }
+      40%  { transform: rotate(-45deg) scale(0.74); }
+      50%  { transform: rotate(-45deg) scale(0.74); }
+      70%  { transform: rotate(-90deg) scale(0.98); }
+      90%  { transform: rotate(-135deg) scale(0.74); }
+      100% { transform: rotate(-135deg) scale(0.74); }
+    }
+
     @media (max-width: 600px) {
       .addr-group { align-items: flex-start; width: 100%; }
       .addr-top, .addr-extras { justify-content: flex-start; }
@@ -263,9 +425,15 @@
 </head>
 <body>
   <div class="wrap">
-    <header class="header">
+    <header class="card header">
       <div class="header-left">
-        <div class="title" id="device-name">工勘 · 局域网收发终端</div>
+        <div class="brand-row">
+          <img class="brand-logo" src="/icon.png" alt="小华实施" />
+          <div>
+            <div class="brand-kicker">小华实施 · 现场工程工具箱</div>
+            <div class="title" id="device-name">小华实施 · 局域网收发终端</div>
+          </div>
+        </div>
         <div class="sub">手机端在同一 Wi-Fi 或热点下自动扫描、输入右侧地址或扫码即可双向收发文件与配置文本</div>
         <div class="storage-row">
           <span>保存目录：</span>
@@ -290,21 +458,28 @@
         <img class="qr-img" id="qr-img" alt="局域网连接二维码" />
         <div class="qr-desc">
           <strong>扫码直连</strong><br />
-          使用手机浏览器或扫码工具扫描二维码即可直接访问本终端，或复制地址粘贴至 FieldKit 手机端「手动 IP」。<br />
-          <span id="qr-url-text" style="font-family:monospace;color:#18181B;"></span>
+          使用手机浏览器或扫码工具扫描二维码即可直接访问本终端，或复制地址粘贴至「小华实施」手机端「手动 IP」。<br />
+          <span id="qr-url-text" style="font-family:monospace;color:var(--lan);font-weight:700;"></span>
         </div>
       </div>
     </header>
 
-    <section class="panel">
+    <section class="card panel panel-send">
       <div class="dropzone" id="dropzone">
-        拖拽多个文件到此处，或点击选择电脑本地文件发送给手机（单文件上限 512 MB）
+        拖拽多个文件到此处，或点击选择电脑本地文件发送给手机
+        <span class="dropzone-sub">支持任意工程图纸、配置包、压缩包（单文件上限 512 MB）</span>
         <input id="file-input" type="file" multiple style="display:none" />
       </div>
       <div class="upload-progress" id="upload-progress">
-        <div style="display:flex;justify-content:space-between;gap:8px;">
-          <span id="upload-label">正在上传...</span>
-          <span id="upload-pct">0%</span>
+        <div class="upload-progress-head">
+          <div class="upload-progress-left">
+            <svg class="nest-loader" viewBox="0 0 36 36" aria-hidden="true">
+              <rect class="nest-outer" x="7" y="7" width="22" height="22" rx="3.5" />
+              <rect class="nest-inner" x="12" y="12" width="12" height="12" rx="2" />
+            </svg>
+            <span id="upload-label">正在上传...</span>
+          </div>
+          <span id="upload-pct" style="font-family:monospace;color:var(--lan);">0%</span>
         </div>
         <div class="progress-bar-bg">
           <div class="progress-bar-fill" id="upload-fill"></div>
@@ -317,17 +492,26 @@
       <div class="text-hint">Enter 发送，Shift + Enter 换行</div>
     </section>
 
-    <section class="panel">
+    <section class="card panel panel-list">
       <div class="list-header">
-        <strong style="font-size:14px;" id="list-title">收发记录</strong>
+        <div class="list-title-wrap">
+          <span class="section-dot"></span>
+          <strong style="font-size:14.5px;" id="list-title">收发记录</strong>
+        </div>
         <div class="list-actions">
-          <a id="btn-download-all" class="btn-ghost" href="/api/download-all" style="display:none;">打包下载全部 (.zip)</a>
+          <a id="btn-download-all" class="btn-ghost btn-green" href="/api/download-all" style="display:none;">打包下载全部 (.zip)</a>
           <button id="btn-clear-all" class="btn-ghost btn-danger" style="display:none;">清空全部</button>
           <button id="btn-refresh" class="btn-ghost">刷新</button>
         </div>
       </div>
       <div id="item-list" class="list">
-        <div class="empty">暂无收发记录</div>
+        <div class="empty">
+          <svg class="nest-loader lg" viewBox="0 0 36 36" aria-hidden="true">
+            <rect class="nest-outer" x="7" y="7" width="22" height="22" rx="3.5" />
+            <rect class="nest-inner" x="12" y="12" width="12" height="12" rx="2" />
+          </svg>
+          <span>正在加载收发记录...</span>
+        </div>
       </div>
     </section>
   </div>
@@ -338,9 +522,15 @@
     let currentLanUrl = '';
     let isUploading = false;
     let isSendingText = false;
+    let isRefreshing = false;
     let loadItemsTimer = null;
     const toastEl = document.getElementById('toast');
     let toastTimer = null;
+
+    function loaderSvg(cls) {
+      const extra = cls ? ' ' + cls : '';
+      return `<svg class="nest-loader${extra}" viewBox="0 0 36 36" aria-hidden="true"><rect class="nest-outer" x="7" y="7" width="22" height="22" rx="3.5" /><rect class="nest-inner" x="12" y="12" width="12" height="12" rx="2" /></svg>`;
+    }
 
     function showToast(msg) {
       toastEl.textContent = msg;
@@ -440,22 +630,23 @@
         document.getElementById('btn-clear-all').style.display = items.length > 0 ? 'inline-flex' : 'none';
 
         if (items.length === 0) {
-          list.innerHTML = '<div class="empty">暂无收发记录</div>';
+          list.innerHTML = '<div class="empty"><span>暂无收发记录 · 可在上方拖入文件或从手机端发起传输</span></div>';
           return;
         }
         list.innerHTML = items.map(it => {
           const meta = [it.sender, it.project, it.version, it.sizeText, it.createdAt].filter(Boolean).join(' · ');
-          const isLocal = String(it.sender || '').includes('Windows');
+          const isLocal = String(it.sender || '').includes('Windows') || String(it.sender || '').includes('小华实施终端');
           const cls = isLocal ? 'item from-local' : 'item';
+          const badge = isLocal ? '本机发出' : '手机发来';
           if (it.kind === 'file') {
             return `
               <div class="${cls}">
                 <div class="item-main">
-                  <div class="item-meta">${escapeHtml(meta)}</div>
+                  <div class="item-meta"><span class="sender-tag">${badge}</span><span>${escapeHtml(meta)}</span></div>
                   <div class="item-title">${escapeHtml(it.fileName)}</div>
                 </div>
                 <div class="actions">
-                  <a class="btn-ghost" href="/api/download/${encodeURIComponent(it.id)}">下载</a>
+                  <a class="btn-ghost btn-green" href="/api/download/${encodeURIComponent(it.id)}">下载</a>
                   <button class="btn-ghost btn-danger" data-del="${escapeHtml(it.id)}" data-name="${escapeHtml(it.fileName)}">删除</button>
                 </div>
               </div>`;
@@ -463,7 +654,7 @@
           return `
             <div class="${cls}">
               <div class="item-main">
-                <div class="item-meta">${escapeHtml(meta)}</div>
+                <div class="item-meta"><span class="sender-tag">${badge}</span><span>${escapeHtml(meta)}</span></div>
                 <div class="item-text">${escapeHtml(it.text)}</div>
               </div>
               <div class="actions">
@@ -478,14 +669,20 @@
         });
         list.querySelectorAll('[data-del]').forEach(btn => {
           btn.addEventListener('click', async () => {
+            if (btn.disabled) return;
             const label = btn.dataset.name || '该记录';
             if (!window.confirm(`确认删除「${label}」？如果是文件将同时从磁盘删除。`)) return;
+            const prevHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = loaderSvg('') + '<span>删除中</span>';
             try {
               const delRes = await fetch('/api/items/' + encodeURIComponent(btn.dataset.del), { method: 'DELETE' });
               if (!delRes.ok) throw new Error('HTTP ' + delRes.status);
               showToast('已删除');
               scheduleLoadItems();
             } catch (_) {
+              btn.disabled = false;
+              btn.innerHTML = prevHtml;
               showToast('删除失败，请检查服务是否运行');
             }
           });
@@ -503,7 +700,7 @@
       if (!text) return;
       isSendingText = true;
       btn.disabled = true;
-      btn.textContent = '发送中...';
+      btn.innerHTML = loaderSvg('invert') + '<span>发送中</span>';
       try {
         const res = await fetch('/api/text', {
           method: 'POST',
@@ -605,11 +802,26 @@
       }
     });
     document.getElementById('btn-refresh').addEventListener('click', async () => {
-      await Promise.all([loadInfo(), loadItems()]);
-      showToast('已刷新地址与记录');
+      if (isRefreshing) return;
+      const btn = document.getElementById('btn-refresh');
+      isRefreshing = true;
+      btn.disabled = true;
+      btn.innerHTML = loaderSvg('') + '<span>刷新中</span>';
+      try {
+        await Promise.all([loadInfo(), loadItems()]);
+        showToast('已刷新地址与记录');
+      } finally {
+        isRefreshing = false;
+        btn.disabled = false;
+        btn.textContent = '刷新';
+      }
     });
     document.getElementById('btn-clear-all').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-clear-all');
+      if (btn.disabled) return;
       if (!window.confirm('确认清空全部收发记录？已接收的文件也将从保存目录删除。')) return;
+      btn.disabled = true;
+      btn.innerHTML = loaderSvg('') + '<span>清空中</span>';
       try {
         const res = await fetch('/api/items', { method: 'DELETE' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -617,6 +829,9 @@
         scheduleLoadItems();
       } catch (_) {
         showToast('清空失败');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '清空全部';
       }
     });
 
