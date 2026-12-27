@@ -13,12 +13,13 @@ type qrVersionSpec struct {
 	alignCoord int
 }
 
-// ISO/IEC 18004 QR Code Versions 1-4, Error Correction Level L (single block).
+// ISO/IEC 18004 QR Code Versions 1-5, Error Correction Level L (single block).
 var qrVersionsL = []qrVersionSpec{
 	{version: 1, size: 21, dataBytes: 19, ecBytes: 7, alignCoord: 0},
 	{version: 2, size: 25, dataBytes: 34, ecBytes: 10, alignCoord: 18},
 	{version: 3, size: 29, dataBytes: 55, ecBytes: 15, alignCoord: 22},
 	{version: 4, size: 33, dataBytes: 80, ecBytes: 20, alignCoord: 26},
+	{version: 5, size: 37, dataBytes: 108, ecBytes: 26, alignCoord: 30},
 }
 
 func gfMul(x, y byte) byte {
@@ -327,6 +328,30 @@ func encodeQRMatrix(text string) ([][]bool, error) {
 					score += 3
 				}
 			}
+		}
+		// Rule 3: 1:1:3:1:1 finder-like pattern preceded or followed by 4 light modules
+		matchFinderLike := func(get func(i int) bool, fixed int) int {
+			_ = fixed
+			count := 0
+			for i := 0; i <= size-11; i++ {
+				if get(i) && !get(i+1) && get(i+2) && get(i+3) && get(i+4) && !get(i+5) && get(i+6) &&
+					!get(i+7) && !get(i+8) && !get(i+9) && !get(i+10) {
+					count++
+				}
+				if !get(i) && !get(i+1) && !get(i+2) && !get(i+3) &&
+					get(i+4) && !get(i+5) && get(i+6) && get(i+7) && get(i+8) && !get(i+9) && get(i+10) {
+					count++
+				}
+			}
+			return count * 40
+		}
+		for r := 0; r < size; r++ {
+			row := r
+			score += matchFinderLike(func(c int) bool { return modules[row][c] }, r)
+		}
+		for c := 0; c < size; c++ {
+			col := c
+			score += matchFinderLike(func(r int) bool { return modules[r][col] }, c)
 		}
 		// Dark balance
 		darkCount := 0

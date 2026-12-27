@@ -415,6 +415,63 @@
       100% { transform: rotate(-135deg) scale(0.74); }
     }
 
+    .pin-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--notes-soft);
+      border: 1.4px solid var(--notes);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--notes);
+      cursor: pointer;
+    }
+    .pin-badge:hover { background: #F7E1CA; }
+    .pin-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(43, 39, 35, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 900;
+    }
+    .pin-overlay.open { display: flex; }
+    .pin-modal {
+      width: 100%;
+      max-width: 360px;
+      background: var(--surface);
+      border: 2px solid var(--stroke);
+      border-radius: 18px;
+      box-shadow: 4px 4px 0 var(--shadow);
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pin-modal h2 { font-size: 16px; font-weight: 800; color: var(--ink); }
+    .pin-modal p { font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+    .pin-input {
+      width: 100%;
+      background: var(--paper);
+      border: 1.5px solid var(--stroke);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 18px;
+      font-weight: 800;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.25em;
+      text-align: center;
+      color: var(--ink);
+      outline: none;
+    }
+    .pin-input:focus { border-color: var(--lan); }
+    .pin-err { font-size: 12px; color: var(--danger); min-height: 16px; }
+
     @media (max-width: 600px) {
       .addr-group { align-items: flex-start; width: 100%; }
       .addr-top, .addr-extras { justify-content: flex-start; }
@@ -447,6 +504,7 @@
             <span class="dot reconnecting" id="conn-dot"></span>
             <span id="conn-text">连接中</span>
           </span>
+          <button class="pin-badge" id="btn-copy-pin" style="display:none;" title="点击复制配对码">PIN: ----</button>
           <button class="addr-pill" id="btn-copy-addr" title="点击复制局域网地址">
             <span id="lan-addr">加载中...</span>
           </button>
@@ -458,7 +516,7 @@
         <img class="qr-img" id="qr-img" alt="局域网连接二维码" />
         <div class="qr-desc">
           <strong>扫码直连</strong><br />
-          使用手机浏览器或扫码工具扫描二维码即可直接访问本终端，或复制地址粘贴至「小华实施」手机端「手动 IP」。<br />
+          使用「小华实施」手机端「扫码连接」或手机浏览器扫码即可直连（启用配对码时自动携带 PIN），也可复制地址粘贴至「手动 IP」。<br />
           <span id="qr-url-text" style="font-family:monospace;color:var(--lan);font-weight:700;"></span>
         </div>
       </div>
@@ -516,16 +574,118 @@
     </section>
   </div>
 
+  <div class="pin-overlay" id="pin-overlay">
+    <div class="pin-modal">
+      <h2>输入局域网配对码</h2>
+      <p>当前终端已开启配对码保护。请查看 Windows 电脑端控制台窗口或本机页面右上角的配对码（PIN）并输入解锁。</p>
+      <input id="pin-input" class="pin-input" type="text" maxlength="16" placeholder="请输入 PIN" autocomplete="off" />
+      <div class="pin-err" id="pin-err"></div>
+      <button class="btn" id="btn-submit-pin" style="width:100%;">解锁访问</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
+    const TOKEN_KEY = 'fieldkit_pin_token';
+    const SENDER_ID_KEY = 'fieldkit_web_sender_id';
+
     let currentLanUrl = '';
+    let currentDeviceName = 'Windows 终端';
+    let authRequired = false;
+    let activePin = '';
     let isUploading = false;
     let isSendingText = false;
     let isRefreshing = false;
     let loadItemsTimer = null;
+    let sseSource = null;
+    let sseReconnectTimer = null;
     const toastEl = document.getElementById('toast');
     let toastTimer = null;
+
+    function getLocalSenderId() {
+      try {
+        let id = localStorage.getItem(SENDER_ID_KEY);
+        if (!id) {
+          id = 'web-' + Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-4);
+          localStorage.setItem(SENDER_ID_KEY, id);
+        }
+        return id;
+      } catch (_) {
+        return 'web-session';
+      }
+    }
+    const localSenderId = getLocalSenderId();
+
+    function bootstrapPinFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlPin = (params.get('pin') || '').trim();
+        if (urlPin) {
+          sessionStorage.setItem(TOKEN_KEY, urlPin);
+          params.delete('pin');
+          const qs = params.toString();
+          const cleanUrl = window.location.pathname + (qs ? '?' + qs : '') + window.location.hash;
+          window.history.replaceState({}, document.title, cleanUrl);
+        }
+        activePin = (sessionStorage.getItem(TOKEN_KEY) || '').trim();
+      } catch (_) {}
+    }
+    bootstrapPinFromUrl();
+
+    function savePin(pin) {
+      activePin = String(pin || '').trim();
+      try {
+        if (activePin) {
+          sessionStorage.setItem(TOKEN_KEY, activePin);
+        } else {
+          sessionStorage.removeItem(TOKEN_KEY);
+        }
+      } catch (_) {}
+      renderPinBadge();
+      updateDownloadAllHref();
+    }
+
+    function authHeaders(extra) {
+      const h = Object.assign({}, extra || {});
+      if (activePin) {
+        h['X-FieldKit-Token'] = activePin;
+      }
+      return h;
+    }
+
+    function withPinQuery(url) {
+      if (!activePin) return url;
+      const sep = url.includes('?') ? '&' : '?';
+      return url + sep + 'pin=' + encodeURIComponent(activePin);
+    }
+
+    function renderPinBadge() {
+      const badge = document.getElementById('btn-copy-pin');
+      if (authRequired && activePin) {
+        badge.textContent = 'PIN: ' + activePin;
+        badge.style.display = 'inline-flex';
+      } else {
+        badge.style.display = 'none';
+      }
+    }
+
+    function updateDownloadAllHref() {
+      document.getElementById('btn-download-all').href = withPinQuery('/api/download-all');
+    }
+
+    function openPinModal(errMsg) {
+      const overlay = document.getElementById('pin-overlay');
+      const errEl = document.getElementById('pin-err');
+      errEl.textContent = errMsg || '';
+      overlay.classList.add('open');
+      setTimeout(() => document.getElementById('pin-input').focus(), 60);
+    }
+
+    function closePinModal() {
+      document.getElementById('pin-overlay').classList.remove('open');
+      document.getElementById('pin-err').textContent = '';
+    }
 
     function loaderSvg(cls) {
       const extra = cls ? ' ' + cls : '';
@@ -571,18 +731,34 @@
       showToast('已复制');
     }
 
-    function updateQR(url) {
+    function buildQrTargetUrl(baseUrl) {
+      if (authRequired && activePin) {
+        return baseUrl + '?pin=' + encodeURIComponent(activePin);
+      }
+      return baseUrl;
+    }
+
+    function updateQR(baseUrl) {
       const qrImg = document.getElementById('qr-img');
       const qrText = document.getElementById('qr-url-text');
-      qrImg.src = '/api/qr?text=' + encodeURIComponent(url) + '&t=' + Date.now();
-      qrText.textContent = url;
+      const target = buildQrTargetUrl(baseUrl);
+      qrImg.src = '/api/qr?text=' + encodeURIComponent(target) + '&t=' + Date.now();
+      qrText.textContent = target;
     }
 
     async function loadInfo() {
       try {
-        const res = await fetch('/api/info');
+        const res = await fetch('/api/info', { headers: authHeaders() });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const info = await res.json();
+        if (info.deviceName) currentDeviceName = info.deviceName;
+        authRequired = Boolean(info.authRequired);
+        if (info.localPin) {
+          savePin(info.localPin);
+        } else {
+          renderPinBadge();
+          updateDownloadAllHref();
+        }
         const ver = info.version ? ' v' + info.version : '';
         document.getElementById('device-name').textContent = info.deviceName + ' · 局域网收发终端' + ver;
         currentLanUrl = 'http://' + info.ip + ':' + info.port;
@@ -601,14 +777,21 @@
             btn.addEventListener('click', () => {
               const u = btn.dataset.copyUrl;
               updateQR(u);
-              copyString(u);
+              copyString(buildQrTargetUrl(u));
             });
           });
         } else {
           extraWrap.innerHTML = '';
         }
+
+        if (authRequired && !activePin) {
+          openPinModal('');
+          return false;
+        }
+        return true;
       } catch (_) {
         setConnectionState('offline', '服务离线');
+        return false;
       }
     }
 
@@ -619,26 +802,37 @@
 
     async function loadItems() {
       try {
-        const res = await fetch('/api/items');
+        const res = await fetch('/api/items', { headers: authHeaders() });
+        if (res.status === 401) {
+          authRequired = true;
+          renderPinBadge();
+          openPinModal(activePin ? '配对码错误或已更新，请重新输入' : '');
+          return false;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
+        closePinModal();
         const data = await res.json();
         const list = document.getElementById('item-list');
         const items = data.items || [];
         const fileCount = items.filter(it => it.kind === 'file').length;
         document.getElementById('list-title').textContent = items.length > 0 ? `收发记录 (${items.length})` : '收发记录';
+        updateDownloadAllHref();
         document.getElementById('btn-download-all').style.display = fileCount > 0 ? 'inline-flex' : 'none';
         document.getElementById('btn-clear-all').style.display = items.length > 0 ? 'inline-flex' : 'none';
 
         if (items.length === 0) {
           list.innerHTML = '<div class="empty"><span>暂无收发记录 · 可在上方拖入文件或从手机端发起传输</span></div>';
-          return;
+          return true;
         }
         list.innerHTML = items.map(it => {
           const meta = [it.sender, it.project, it.version, it.sizeText, it.createdAt].filter(Boolean).join(' · ');
-          const isLocal = String(it.sender || '').includes('Windows') || String(it.sender || '').includes('小华实施终端');
+          const isLocal = it.senderId
+            ? it.senderId === localSenderId
+            : (String(it.sender || '') === currentDeviceName || String(it.sender || '').includes('Windows') || String(it.sender || '').includes('小华实施终端'));
           const cls = isLocal ? 'item from-local' : 'item';
-          const badge = isLocal ? '本机发出' : '手机发来';
+          const badge = isLocal ? '本机发出' : '远端发来';
           if (it.kind === 'file') {
+            const dlUrl = withPinQuery('/api/download/' + encodeURIComponent(it.id));
             return `
               <div class="${cls}">
                 <div class="item-main">
@@ -646,7 +840,7 @@
                   <div class="item-title">${escapeHtml(it.fileName)}</div>
                 </div>
                 <div class="actions">
-                  <a class="btn-ghost btn-green" href="/api/download/${encodeURIComponent(it.id)}">下载</a>
+                  <a class="btn-ghost btn-green" href="${escapeHtml(dlUrl)}">下载</a>
                   <button class="btn-ghost btn-danger" data-del="${escapeHtml(it.id)}" data-name="${escapeHtml(it.fileName)}">删除</button>
                 </div>
               </div>`;
@@ -676,7 +870,16 @@
             btn.disabled = true;
             btn.innerHTML = loaderSvg('') + '<span>删除中</span>';
             try {
-              const delRes = await fetch('/api/items/' + encodeURIComponent(btn.dataset.del), { method: 'DELETE' });
+              const delRes = await fetch('/api/items/' + encodeURIComponent(btn.dataset.del), {
+                method: 'DELETE',
+                headers: authHeaders()
+              });
+              if (delRes.status === 401) {
+                openPinModal('配对码无效，请重新输入');
+                btn.disabled = false;
+                btn.innerHTML = prevHtml;
+                return;
+              }
               if (!delRes.ok) throw new Error('HTTP ' + delRes.status);
               showToast('已删除');
               scheduleLoadItems();
@@ -687,8 +890,10 @@
             }
           });
         });
+        return true;
       } catch (_) {
         showToast('刷新记录失败，请检查服务状态');
+        return false;
       }
     }
 
@@ -704,9 +909,13 @@
       try {
         const res = await fetch('/api/text', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sender: 'Windows 终端', text })
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ sender: currentDeviceName, senderId: localSenderId, text })
         });
+        if (res.status === 401) {
+          openPinModal('配对码无效，请重新输入');
+          return;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         inp.value = '';
         showToast('已发送');
@@ -725,7 +934,8 @@
         const xhr = new XMLHttpRequest();
         const fd = new FormData();
         fd.append('file', file);
-        fd.append('sender', 'Windows 终端');
+        fd.append('sender', currentDeviceName);
+        fd.append('senderId', localSenderId);
 
         const progWrap = document.getElementById('upload-progress');
         const label = document.getElementById('upload-label');
@@ -744,10 +954,16 @@
           }
         };
         xhr.onload = () => {
+          if (xhr.status === 401) {
+            openPinModal('配对码无效，请重新输入');
+          }
           resolve(xhr.status >= 200 && xhr.status < 300);
         };
         xhr.onerror = () => resolve(false);
         xhr.open('POST', '/api/upload');
+        if (activePin) {
+          xhr.setRequestHeader('X-FieldKit-Token', activePin);
+        }
         xhr.send(fd);
       });
     }
@@ -775,6 +991,32 @@
       }
     }
 
+    async function submitPin() {
+      const inp = document.getElementById('pin-input');
+      const val = inp.value.trim();
+      if (!val) {
+        document.getElementById('pin-err').textContent = '请输入配对码';
+        return;
+      }
+      savePin(val);
+      const ok = await loadItems();
+      if (ok) {
+        if (currentLanUrl) updateQR(currentLanUrl);
+        connectSSE();
+        showToast('配对成功');
+      }
+    }
+
+    document.getElementById('btn-submit-pin').addEventListener('click', submitPin);
+    document.getElementById('pin-input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPin();
+      }
+    });
+    document.getElementById('btn-copy-pin').addEventListener('click', () => {
+      if (activePin) copyString(activePin);
+    });
     document.getElementById('btn-copy-addr').addEventListener('click', () => {
       if (currentLanUrl) copyString(currentLanUrl);
     });
@@ -783,7 +1025,7 @@
     });
     document.getElementById('btn-open-dir').addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/open-dir', { method: 'POST' });
+        const res = await fetch('/api/open-dir', { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           showToast('已打开保存目录');
         } else {
@@ -823,7 +1065,11 @@
       btn.disabled = true;
       btn.innerHTML = loaderSvg('') + '<span>清空中</span>';
       try {
-        const res = await fetch('/api/items', { method: 'DELETE' });
+        const res = await fetch('/api/items', { method: 'DELETE', headers: authHeaders() });
+        if (res.status === 401) {
+          openPinModal('配对码无效，请重新输入');
+          return;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         showToast('已清空全部记录');
         scheduleLoadItems();
@@ -852,8 +1098,18 @@
 
     let reconnectFailures = 0;
     function connectSSE() {
+      clearTimeout(sseReconnectTimer);
+      if (sseSource) {
+        sseSource.close();
+        sseSource = null;
+      }
+      if (authRequired && !activePin) {
+        setConnectionState('offline', '待输入配对码');
+        return;
+      }
       try {
-        const es = new EventSource('/api/events');
+        const es = new EventSource(withPinQuery('/api/events'));
+        sseSource = es;
         es.onopen = () => {
           reconnectFailures = 0;
           setConnectionState('online', '实时在线');
@@ -865,22 +1121,27 @@
         };
         es.onerror = () => {
           es.close();
+          if (sseSource === es) sseSource = null;
           reconnectFailures++;
           if (reconnectFailures >= 3) {
             setConnectionState('offline', '连接已断开');
           } else {
             setConnectionState('reconnecting', '重连中...');
           }
-          setTimeout(connectSSE, 3000);
+          sseReconnectTimer = setTimeout(connectSSE, 3000);
         };
       } catch (_) {
         setConnectionState('offline', '连接异常');
       }
     }
 
-    loadInfo();
-    loadItems();
-    connectSSE();
+    (async () => {
+      const ready = await loadInfo();
+      if (ready) {
+        const ok = await loadItems();
+        if (ok) connectSSE();
+      }
+    })();
   </script>
 </body>
 </html>
