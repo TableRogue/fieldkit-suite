@@ -225,6 +225,33 @@ class TagTemplate {
     walk(tree, 0);
   }
 
+  /// Renames a tag value in-place while preserving its subtree (for tree-mode levels).
+  bool renameTagValue(int levelIndex, List<String> selectedTags, String oldName, String newName) {
+    final cleanNew = newName.trim();
+    if (cleanNew.isEmpty || cleanNew == oldName || levelIndex < 0 || levelIndex >= levelItems.length) {
+      return false;
+    }
+    final item = levelItems[levelIndex];
+    if (item.shared && levelIndex > 0) {
+      final idx = item.sharedOptions.indexOf(oldName);
+      if (idx < 0 || item.sharedOptions.contains(cleanNew)) return false;
+      item.sharedOptions[idx] = cleanNew;
+      return true;
+    }
+    final ancestorPath = resolveAncestorPath(levelIndex, selectedTags);
+    if (ancestorPath == null) return false;
+    final siblings = findChildrenListForPath(ancestorPath);
+    if (siblings == null) return false;
+    if (siblings.any((n) => n.name == cleanNew)) return false;
+    for (final node in siblings) {
+      if (node.name == oldName) {
+        node.name = cleanNew;
+        return true;
+      }
+    }
+    return false;
+  }
+
   TagTemplate deepCopy() => TagTemplate(
         name: name,
         levels: levelItems.map((e) => e.deepCopy()).toList(),
@@ -490,6 +517,7 @@ class PhotoItem {
   final String timestamp;
   final String dateCompact;
   final String? localPath;
+  final int? seqNo;
 
   PhotoItem({
     required this.id,
@@ -498,30 +526,58 @@ class PhotoItem {
     required this.timestamp,
     required this.dateCompact,
     this.localPath,
+    this.seqNo,
   });
 
   List<String> get nonEmptyTags => tags.map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
 
+  static String sanitizePathSegment(String raw) {
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
+        .replaceAll(RegExp(r'^\.+|\.+$'), '')
+        .trim();
+    return cleaned.isEmpty ? '未分类' : cleaned;
+  }
+
+  List<String> get safeTags => nonEmptyTags.map(sanitizePathSegment).toList();
+
   String buildFilename(int index) {
-    final seq = (index + 1).toString().padLeft(2, '0');
-    final valid = nonEmptyTags;
+    final numVal = seqNo ?? (index + 1);
+    final seq = numVal.toString().padLeft(2, '0');
+    final valid = safeTags;
     final prefix = valid.isEmpty ? '未分类' : valid.join('_');
     return '${prefix}_${dateCompact}_$seq.jpg';
   }
 
   String buildNestedPath(int index) {
-    final valid = nonEmptyTags;
+    final valid = safeTags;
     final folder = valid.isEmpty ? '未分类' : valid.join('/');
     return '$folder/${buildFilename(index)}';
   }
 
-  PhotoItem copyWith({String? project}) => PhotoItem(
+  bool matchesQuery(String rawQuery) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    if (tags.any((t) => t.toLowerCase().contains(q))) return true;
+    if (dateCompact.contains(q) || timestamp.contains(q)) return true;
+    return false;
+  }
+
+  PhotoItem copyWith({
+    String? project,
+    List<String>? tags,
+    String? localPath,
+    int? seqNo,
+  }) =>
+      PhotoItem(
         id: id,
         project: project ?? this.project,
-        tags: List<String>.from(tags),
+        tags: tags != null ? List<String>.from(tags) : List<String>.from(this.tags),
         timestamp: timestamp,
         dateCompact: dateCompact,
-        localPath: localPath,
+        localPath: localPath ?? this.localPath,
+        seqNo: seqNo ?? this.seqNo,
       );
 
   Map<String, dynamic> toJson() => {
@@ -531,6 +587,7 @@ class PhotoItem {
         'timestamp': timestamp,
         'dateCompact': dateCompact,
         'localPath': localPath,
+        if (seqNo != null) 'seqNo': seqNo,
       };
 
   factory PhotoItem.fromJson(Map<String, dynamic> j) => PhotoItem(
@@ -540,6 +597,7 @@ class PhotoItem {
         timestamp: j['timestamp'].toString(),
         dateCompact: j['dateCompact'].toString(),
         localPath: j['localPath']?.toString(),
+        seqNo: (j['seqNo'] as num?)?.toInt(),
       );
 }
 
@@ -551,6 +609,7 @@ class NoteItem {
   bool done;
   bool pinned;
   String updatedAt;
+  String project;
 
   NoteItem({
     required this.id,
@@ -560,7 +619,16 @@ class NoteItem {
     this.done = false,
     this.pinned = false,
     required this.updatedAt,
+    this.project = '',
   });
+
+  bool matchesQuery(String rawQuery) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return title.toLowerCase().contains(q) ||
+        body.toLowerCase().contains(q) ||
+        project.toLowerCase().contains(q);
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -570,6 +638,7 @@ class NoteItem {
         'done': done,
         'pinned': pinned,
         'updatedAt': updatedAt,
+        'project': project,
       };
 
   factory NoteItem.fromJson(Map<String, dynamic> j) => NoteItem(
@@ -580,6 +649,7 @@ class NoteItem {
         done: j['done'] == true,
         pinned: j['pinned'] == true,
         updatedAt: j['updatedAt'].toString(),
+        project: j['project']?.toString() ?? '',
       );
 }
 
@@ -640,6 +710,8 @@ class ManagedFile {
     }
     return versions.first;
   }
+
+  bool hasVersion(String ver) => versions.any((v) => v.ver.trim() == ver.trim());
 
   bool matchesQuery(String rawQuery) {
     final q = rawQuery.trim().toLowerCase();

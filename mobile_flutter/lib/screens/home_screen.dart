@@ -29,6 +29,8 @@ class HomeScreen extends StatelessWidget {
         content: TextField(
           controller: ctrl,
           autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
           decoration: const InputDecoration(hintText: '输入项目名称'),
         ),
         actions: [
@@ -37,8 +39,14 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
     );
+    ctrl.dispose();
     if (res != null && res.trim().isNotEmpty) {
-      appState.addProject(res);
+      final clean = res.trim();
+      final existed = appState.projects.contains(clean);
+      appState.addProject(clean);
+      if (existed && context.mounted) {
+        _toast(context, '已切换至同名已有项目「$clean」');
+      }
     }
   }
 
@@ -51,6 +59,8 @@ class HomeScreen extends StatelessWidget {
         content: TextField(
           controller: ctrl,
           autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
           decoration: const InputDecoration(hintText: '输入新的项目名称'),
         ),
         actions: [
@@ -59,6 +69,7 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
     );
+    ctrl.dispose();
     if (res != null && res.trim().isNotEmpty && res.trim() != oldName) {
       final ok = appState.renameProject(oldName, res);
       if (!ok && context.mounted) {
@@ -72,23 +83,65 @@ class HomeScreen extends StatelessWidget {
       _toast(context, '至少保留一个项目，可先新建项目或直接重命名');
       return;
     }
+    bool alsoPurgeData = false;
+    final photoCount = appState.photosForProject(projectName).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('移除项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('确认将项目「$projectName」从项目列表移出？（当前含 $photoCount 张归档照片）'),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: alsoPurgeData,
+                title: const Text('同时永久清理该项目的照片、文件与标签', style: TextStyle(fontSize: 13)),
+                subtitle: const Text('不勾选时将保留数据，后续可在项目管理底部一键恢复', style: TextStyle(fontSize: 11)),
+                onChanged: (v) => setDialogState(() => alsoPurgeData = v ?? false),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(alsoPurgeData ? '移除并清理' : '仅移出列表'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      appState.deleteProject(projectName, deleteData: alsoPurgeData);
+    }
+  }
+
+  Future<void> _confirmPurgeArchived(BuildContext context, String projectName) async {
+    final photoCount = appState.photosForProject(projectName).length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-        content: Text('确认删除项目「$projectName」？（仅从项目列表移除，已保存的照片、标签和文件不会丢失）'),
+        title: const Text('彻底清理已移出项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        content: Text('将永久删除「$projectName」残留的 $photoCount 张照片、非全局文件及标签模板并释放存储空间，是否继续？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除'),
+            child: const Text('彻底清理'),
           ),
         ],
       ),
     );
     if (ok == true) {
-      appState.deleteProject(projectName);
+      appState.purgeArchivedProjectData(projectName);
+      if (context.mounted) _toast(context, '已清理「$projectName」的残留数据');
     }
   }
 
@@ -100,92 +153,150 @@ class HomeScreen extends StatelessWidget {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (sheetCtx) => AnimatedBuilder(
         animation: appState,
-        builder: (ctx, _) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('项目管理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                    TextButton.icon(
-                      onPressed: () => _showAddProjectDialog(ctx),
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('新建项目', style: TextStyle(fontSize: 13)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 320),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: appState.projects.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (_, i) {
-                      final p = appState.projects[i];
-                      final isActive = p == appState.activeProject;
-                      return Container(
-                        decoration: BoxDecoration(
-                          color: isActive ? const Color(0xFFF4F4F5) : Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isActive ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+        builder: (ctx, _) {
+          final archived = appState.archivedProjectNames;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('项目管理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                      TextButton.icon(
+                        onPressed: () => _showAddProjectDialog(ctx),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('新建项目', style: TextStyle(fontSize: 13)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 380),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (int i = 0; i < appState.projects.length; i++) ...[
+                          Builder(
+                            builder: (_) {
+                              final p = appState.projects[i];
+                              final isActive = p == appState.activeProject;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Material(
+                                  color: isActive ? const Color(0xFFF4F4F5) : Colors.white,
+                                  clipBehavior: Clip.antiAlias,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: BorderSide(
+                                      color: isActive ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+                                    ),
+                                  ),
+                                  child: ListTile(
+                                    dense: true,
+                                    title: Text(
+                                      p,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      '归档 ${appState.photosForProject(p).length} 张',
+                                      style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
+                                    ),
+                                    leading: Icon(
+                                      isActive ? Icons.radio_button_checked : Icons.radio_button_off,
+                                      size: 18,
+                                      color: isActive ? const Color(0xFF18181B) : const Color(0xFF71717A),
+                                    ),
+                                    onTap: () {
+                                      appState.switchProject(p);
+                                      Navigator.pop(sheetCtx);
+                                    },
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: '重命名',
+                                          icon: const Icon(Icons.edit_outlined, size: 19, color: Color(0xFF52525B)),
+                                          onPressed: () => _showRenameProjectDialog(ctx, p),
+                                        ),
+                                        IconButton(
+                                          tooltip: '移除',
+                                          icon: Icon(
+                                            Icons.delete_outline,
+                                            size: 19,
+                                            color: appState.projects.length > 1 ? Colors.redAccent : const Color(0xFFD4D4D8),
+                                          ),
+                                          onPressed: () => _confirmDeleteProject(ctx, p),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                        ),
-                        child: ListTile(
-                          dense: true,
-                          title: Text(
-                            p,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
+                        ],
+                        if (archived.isNotEmpty) ...[
+                          const Divider(height: 20),
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              '已移出的历史项目数据（可恢复或清理空间）',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF52525B)),
                             ),
                           ),
-                          subtitle: Text(
-                            '归档 ${appState.photosForProject(p).length} 张',
-                            style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
-                          ),
-                          leading: Icon(
-                            isActive ? Icons.radio_button_checked : Icons.radio_button_off,
-                            size: 18,
-                            color: isActive ? const Color(0xFF18181B) : const Color(0xFFA1A1AA),
-                          ),
-                          onTap: () {
-                            appState.switchProject(p);
-                            Navigator.pop(sheetCtx);
-                          },
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: '重命名',
-                                icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF52525B)),
-                                onPressed: () => _showRenameProjectDialog(ctx, p),
-                              ),
-                              IconButton(
-                                tooltip: '删除',
-                                icon: Icon(
-                                  Icons.delete_outline,
-                                  size: 18,
-                                  color: appState.projects.length > 1 ? Colors.redAccent : const Color(0xFFD4D4D8),
+                          for (final oldProj in archived)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Material(
+                                color: const Color(0xFFFAFAFA),
+                                clipBehavior: Clip.antiAlias,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: const BorderSide(color: Color(0xFFE4E4E7)),
                                 ),
-                                onPressed: () => _confirmDeleteProject(ctx, p),
+                                child: ListTile(
+                                  dense: true,
+                                  title: Text(oldProj, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                                  subtitle: Text(
+                                    '残留照片 ${appState.photosForProject(oldProj).length} 张',
+                                    style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TextButton(
+                                        onPressed: () {
+                                          appState.restoreArchivedProject(oldProj);
+                                          Navigator.pop(sheetCtx);
+                                        },
+                                        child: const Text('恢复', style: TextStyle(fontSize: 12)),
+                                      ),
+                                      TextButton(
+                                        onPressed: () => _confirmPurgeArchived(ctx, oldProj),
+                                        child: const Text('清理', style: TextStyle(fontSize: 12, color: Colors.redAccent)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+                            ),
+                        ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -195,81 +306,94 @@ class HomeScreen extends StatelessWidget {
     return SafeArea(
       child: Column(
         children: [
-          // Top Inline Anchored Project Dropdown
+          // Top Inline Anchored Project Dropdown (overflow-safe for long project names)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
             child: Row(
               children: [
-                PopupMenuButton<String>(
-                  offset: const Offset(0, 38),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  color: Colors.white,
-                  onSelected: (val) {
-                    if (val == '__add__') {
-                      _showAddProjectDialog(context);
-                    } else if (val == '__manage__') {
-                      _showManageProjectsSheet(context);
-                    } else {
-                      appState.switchProject(val);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    ...appState.projects.map(
-                      (p) => PopupMenuItem<String>(
-                        value: p,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: PopupMenuButton<String>(
+                      offset: const Offset(0, 42),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      color: Colors.white,
+                      onSelected: (val) {
+                        if (val == '__add__') {
+                          _showAddProjectDialog(context);
+                        } else if (val == '__manage__') {
+                          _showManageProjectsSheet(context);
+                        } else {
+                          appState.switchProject(val);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        ...appState.projects.map(
+                          (p) => PopupMenuItem<String>(
+                            value: p,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Flexible(
+                                  child: Text(p, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                                ),
+                                if (p == appState.activeProject)
+                                  const Icon(Icons.check, size: 16, color: Color(0xFF18181B)),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        const PopupMenuItem<String>(
+                          value: '__add__',
+                          child: Row(
+                            children: [
+                              Icon(Icons.add, size: 16),
+                              SizedBox(width: 6),
+                              Text('新建项目', style: TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuItem<String>(
+                          value: '__manage__',
+                          child: Row(
+                            children: [
+                              Icon(Icons.tune, size: 16),
+                              SizedBox(width: 6),
+                              Text('管理项目（重命名 / 恢复 / 删除）', style: TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
                         child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Flexible(
-                              child: Text(p, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                              child: Text(
+                                appState.activeProject,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3),
+                              ),
                             ),
-                            if (p == appState.activeProject)
-                              const Icon(Icons.check, size: 16, color: Color(0xFF18181B)),
+                            const SizedBox(width: 4),
+                            const Icon(Icons.keyboard_arrow_down_rounded, size: 22, color: Color(0xFF52525B)),
                           ],
                         ),
                       ),
                     ),
-                    const PopupMenuDivider(),
-                    const PopupMenuItem<String>(
-                      value: '__add__',
-                      child: Row(
-                        children: [
-                          Icon(Icons.add, size: 16),
-                          SizedBox(width: 6),
-                          Text('新建项目', style: TextStyle(fontSize: 13)),
-                        ],
-                      ),
-                    ),
-                    const PopupMenuItem<String>(
-                      value: '__manage__',
-                      child: Row(
-                        children: [
-                          Icon(Icons.tune, size: 16),
-                          SizedBox(width: 6),
-                          Text('管理项目（重命名 / 删除）', style: TextStyle(fontSize: 13)),
-                        ],
-                      ),
-                    ),
-                  ],
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        appState.activeProject,
-                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3),
-                      ),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: Color(0xFF71717A)),
-                    ],
                   ),
                 ),
               ],
             ),
           ),
 
-          // Reorderable 1-row-per-tool list (long-press drag reorder)
+          // Reorderable 1-row-per-tool list (direct drag handle reorder)
           Expanded(
             child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
               itemCount: appState.toolOrder.length,
               onReorder: appState.reorderTools,
@@ -278,7 +402,7 @@ class HomeScreen extends StatelessWidget {
                 return Padding(
                   key: ValueKey(toolId),
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: _buildToolRow(context, toolId),
+                  child: _buildToolRow(context, toolId, index),
                 );
               },
             ),
@@ -288,11 +412,12 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildToolRow(BuildContext context, String toolId) {
+  Widget _buildToolRow(BuildContext context, String toolId, int index) {
     final todoCount = appState.notes.where((n) => n.isTodo && !n.done).length;
     switch (toolId) {
       case 'photo':
         return _ToolCard(
+          index: index,
           icon: Icons.camera_alt_outlined,
           title: '拍照归档',
           onTap: () => _open(context, PhotoModuleScreen(appState: appState, initialTab: 0)),
@@ -316,6 +441,7 @@ class HomeScreen extends StatelessWidget {
         );
       case 'notes':
         return _ToolCard(
+          index: index,
           icon: Icons.sticky_note_2_outlined,
           title: '便签',
           onTap: () => _open(context, NotesScreen(appState: appState)),
@@ -334,6 +460,7 @@ class HomeScreen extends StatelessWidget {
         );
       case 'lan':
         return _ToolCard(
+          index: index,
           icon: Icons.wifi_tethering_rounded,
           title: '局域网传输',
           onTap: () => _open(context, LanScreen(appState: appState)),
@@ -341,7 +468,7 @@ class HomeScreen extends StatelessWidget {
             _SubPill(
               icon: Icons.upload_file_outlined,
               label: '发文件',
-              onTap: () => _open(context, LanScreen(appState: appState)),
+              onTap: () => _open(context, LanScreen(appState: appState, autoPickLocalFile: true)),
             ),
             _SubPill(
               icon: Icons.devices_outlined,
@@ -352,6 +479,7 @@ class HomeScreen extends StatelessWidget {
         );
       default:
         return _ToolCard(
+          index: index,
           icon: Icons.account_tree_outlined,
           title: '文件管理',
           onTap: () => _open(context, FilesScreen(appState: appState)),
@@ -373,12 +501,14 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _ToolCard extends StatelessWidget {
+  final int index;
   final IconData icon;
   final String title;
   final VoidCallback onTap;
   final List<Widget> actions;
 
   const _ToolCard({
+    required this.index,
     required this.icon,
     required this.title,
     required this.onTap,
@@ -397,32 +527,46 @@ class _ToolCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(12),
-            child: Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF18181B),
-                    borderRadius: BorderRadius.circular(12),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF18181B),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(icon, color: Colors.white, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                        ),
+                        const Icon(Icons.chevron_right_rounded, size: 20, color: Color(0xFF71717A)),
+                      ],
+                    ),
                   ),
-                  child: Icon(icon, color: Colors.white, size: 19),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              ),
+              ReorderableDragStartListener(
+                index: index,
+                child: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Icon(Icons.drag_indicator, size: 20, color: Color(0xFF71717A)),
                 ),
-                const Icon(Icons.drag_indicator, size: 18, color: Color(0xFFD4D4D8)),
-                const SizedBox(width: 4),
-                const Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xFFA1A1AA)),
-              ],
-            ),
+              ),
+            ],
           ),
           if (actions.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Wrap(spacing: 8, runSpacing: 8, children: actions),
           ],
         ],
@@ -444,7 +588,8 @@ class _SubPill extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        constraints: const BoxConstraints(minHeight: 34),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
           color: const Color(0xFFF4F4F5),
           borderRadius: BorderRadius.circular(999),
@@ -452,9 +597,9 @@ class _SubPill extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13, color: const Color(0xFF52525B)),
+            Icon(icon, size: 14, color: const Color(0xFF3F3F46)),
             const SizedBox(width: 5),
-            Text(label, style: const TextStyle(fontSize: 12, color: Color(0xFF27272A), fontWeight: FontWeight.w500)),
+            Text(label, style: const TextStyle(fontSize: 12, color: Color(0xFF18181B), fontWeight: FontWeight.w500)),
           ],
         ),
       ),

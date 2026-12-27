@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -187,5 +191,198 @@ func TestUDPDiscoveryRespondsWithDeviceInfo(t *testing.T) {
 	}
 	if info.IP == "" {
 		t.Fatalf("expected non-empty IP in discovery info")
+	}
+}
+
+func uploadTestFile(t *testing.T, serverURL, filename, content string) TransferItem {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write([]byte(content))
+	_ = mw.WriteField("sender", "测试手机")
+	_ = mw.Close()
+
+	resp, err := http.Post(serverURL+"/api/upload", mw.FormDataContentType(), &body)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/upload failed: err=%v status=%v", err, resp)
+	}
+	defer resp.Body.Close()
+	var item TransferItem
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	return item
+}
+
+func TestHistoryPersistenceAcrossRestarts(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub1, err := NewHubServer("PC-1", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("NewHubServer 1 failed: %v", err)
+	}
+	srv1 := httptest.NewServer(hub1.Routes())
+
+	resp, err := http.Post(srv1.URL+"/api/text", "application/json", strings.NewReader(`{"sender":"手机","text":"line1\nline2"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/text failed: %v", err)
+	}
+	resp.Body.Close()
+
+	uploaded := uploadTestFile(t, srv1.URL, "方案.txt", "hello fieldkit")
+	srv1.Close()
+
+	// Restart a fresh HubServer on the same directory
+	hub2, err := NewHubServer("PC-1", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("NewHubServer 2 failed: %v", err)
+	}
+	if len(hub2.items) != 2 {
+		t.Fatalf("expected 2 restored items, got %d", len(hub2.items))
+	}
+
+	// Verify restored file is still downloadable
+	srv2 := httptest.NewServer(hub2.Routes())
+	defer srv2.Close()
+	dlResp, err := http.Get(srv2.URL + "/api/download/" + uploaded.ID)
+	if err != nil || dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("download after restart failed: %v", err)
+	}
+	raw, _ := io.ReadAll(dlResp.Body)
+	dlResp.Body.Close()
+	if string(raw) != "hello fieldkit" {
+		t.Fatalf("unexpected downloaded bytes after restart: %q", string(raw))
+	}
+
+	// If physical file disappears from disk, next restart drops stale file record cleanly
+	_ = os.Remove(filepath.Join(tmpDir, uploaded.ID+"_"+uploaded.FileName))
+	hub3, err := NewHubServer("PC-1", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("NewHubServer 3 failed: %v", err)
+	}
+	if len(hub3.items) != 1 || hub3.items[0].Kind != "text" {
+		t.Fatalf("expected only text item after file removal, got %+v", hub3.items)
+	}
+}
+
+func TestClearAllAndDownloadAllZip(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub, err := NewHubServer("PC-2", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("NewHubServer failed: %v", err)
+	}
+	srv := httptest.NewServer(hub.Routes())
+	defer srv.Close()
+
+	uploadTestFile(t, srv.URL, "report.txt", "first-version")
+	uploadTestFile(t, srv.URL, "report.txt", "second-version")
+
+	// Download all as ZIP
+	resp, err := http.Get(srv.URL + "/api/download-all")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/download-all failed: err=%v", err)
+	}
+	zipBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("invalid zip returned by /api/download-all: %v", err)
+	}
+	if len(zr.File) != 2 {
+		t.Fatalf("expected 2 entries in zip, got %d", len(zr.File))
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	if !names["report.txt"] || !names["report_2.txt"] {
+		t.Fatalf("expected deduplicated filenames report.txt & report_2.txt, got %+v", names)
+	}
+
+	// Clear all items via DELETE /api/items
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/items", nil)
+	delResp, err := http.DefaultClient.Do(req)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/items failed: %v", err)
+	}
+	delResp.Body.Close()
+
+	if len(hub.items) != 0 {
+		t.Fatalf("expected 0 items after clear-all, got %d", len(hub.items))
+	}
+}
+
+func TestQRCodeSVGAndPortFallbackAndGuards(t *testing.T) {
+	// 1. QR matrix & SVG verification
+	matrix, err := encodeQRMatrix("http://192.168.137.1:8765")
+	if err != nil {
+		t.Fatalf("encodeQRMatrix failed: %v", err)
+	}
+	if len(matrix) != 25 {
+		t.Fatalf("expected Version 2 (25x25) QR for 25-byte URL, got %dx%d", len(matrix), len(matrix))
+	}
+	// Top-left finder center & dark module checks
+	if !matrix[3][3] || !matrix[len(matrix)-8][8] {
+		t.Fatalf("expected finder center and dark module to be dark")
+	}
+
+	hub, err := NewHubServer("PC-3", 8765, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewHubServer failed: %v", err)
+	}
+	srv := httptest.NewServer(hub.Routes())
+	defer srv.Close()
+
+	qrResp, err := http.Get(srv.URL + "/api/qr?text=http://192.168.1.100:8765")
+	if err != nil || qrResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/qr failed: %v", err)
+	}
+	svgBody, _ := io.ReadAll(qrResp.Body)
+	qrResp.Body.Close()
+	if !strings.Contains(string(svgBody), "<svg") || !strings.Contains(qrResp.Header.Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("unexpected QR response: ct=%q bodyLen=%d", qrResp.Header.Get("Content-Type"), len(svgBody))
+	}
+
+	// 2. Port fallback when preferred port is already occupied
+	blocker, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("Listen :0 failed: %v", err)
+	}
+	defer blocker.Close()
+	occupiedPort := blocker.Addr().(*net.TCPAddr).Port
+
+	ln, actualPort, err := bindHTTPListener(occupiedPort, 5)
+	if err != nil {
+		t.Fatalf("bindHTTPListener fallback failed: %v", err)
+	}
+	defer ln.Close()
+	if actualPort == occupiedPort || actualPort < occupiedPort+1 {
+		t.Fatalf("expected fallback port > %d, got %d", occupiedPort, actualPort)
+	}
+
+	// 3. Loopback guard for /api/open-dir
+	if !isLoopbackRemote("127.0.0.1:45678") || !isLoopbackRemote("[::1]:45678") {
+		t.Fatalf("expected loopback addresses to be allowed")
+	}
+	if isLoopbackRemote("192.168.1.50:45678") {
+		t.Fatalf("expected LAN remote IP to be rejected for open-dir")
+	}
+
+	// 4. Web UI sanity checks
+	idxResp, err := http.Get(srv.URL + "/")
+	if err != nil || idxResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / failed: %v", err)
+	}
+	htmlBytes, _ := io.ReadAll(idxResp.Body)
+	idxResp.Body.Close()
+	html := string(htmlBytes)
+	for _, needle := range []string{"flex-shrink: 0", "<textarea", "/api/download-all", "/api/qr", "window.confirm", "xhr.upload.onprogress"} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("expected Web UI to contain %q", needle)
+		}
 	}
 }

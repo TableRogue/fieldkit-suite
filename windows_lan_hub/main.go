@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bufio"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -27,11 +29,12 @@ import (
 var webFS embed.FS
 
 const (
-	appVersion    = "0.1.2"
+	appVersion    = "0.1.3"
 	discoverPort  = 8766
 	beaconPort    = 8767
 	discoverMagic = "FIELDKIT_DISCOVER"
 	maxUploadSize = 512 << 20 // 512 MB
+	historyFile   = "fieldkit_history.json"
 )
 
 type TransferItem struct {
@@ -48,12 +51,27 @@ type TransferItem struct {
 	CreatedAt  string `json:"createdAt"`
 }
 
+type persistedTransferItem struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Sender     string `json:"sender"`
+	Text       string `json:"text,omitempty"`
+	FileName   string `json:"fileName,omitempty"`
+	StoredName string `json:"storedName,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	SizeText   string `json:"sizeText,omitempty"`
+	Project    string `json:"project,omitempty"`
+	Version    string `json:"version,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+}
+
 type DeviceInfo struct {
 	DeviceName string   `json:"deviceName"`
 	IP         string   `json:"ip"`
 	IPs        []string `json:"ips,omitempty"`
 	Port       int      `json:"port"`
 	Version    string   `json:"version"`
+	StorageDir string   `json:"storageDir,omitempty"`
 }
 
 type HubServer struct {
@@ -70,13 +88,93 @@ func NewHubServer(deviceName string, port int, storageDir string) (*HubServer, e
 	if err := os.MkdirAll(storageDir, 0o755); err != nil {
 		return nil, err
 	}
-	return &HubServer{
+	absDir := storageDir
+	if resolved, err := filepath.Abs(storageDir); err == nil {
+		absDir = resolved
+	}
+	hub := &HubServer{
 		deviceName: deviceName,
 		port:       port,
-		storageDir: storageDir,
+		storageDir: absDir,
 		items:      make([]TransferItem, 0, 64),
 		sseClients: make(map[chan string]struct{}),
-	}, nil
+	}
+	hub.loadHistory()
+	return hub, nil
+}
+
+func (h *HubServer) historyPath() string {
+	return filepath.Join(h.storageDir, historyFile)
+}
+
+func (h *HubServer) loadHistory() {
+	raw, err := os.ReadFile(h.historyPath())
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var saved []persistedTransferItem
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return
+	}
+	loaded := make([]TransferItem, 0, len(saved))
+	for _, s := range saved {
+		if s.ID == "" || (s.Kind != "text" && s.Kind != "file") {
+			continue
+		}
+		if s.Kind == "file" {
+			if s.StoredName == "" {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(h.storageDir, s.StoredName)); err != nil {
+				continue
+			}
+		}
+		loaded = append(loaded, TransferItem{
+			ID:         s.ID,
+			Kind:       s.Kind,
+			Sender:     s.Sender,
+			Text:       s.Text,
+			FileName:   s.FileName,
+			StoredName: s.StoredName,
+			Size:       s.Size,
+			SizeText:   s.SizeText,
+			Project:    s.Project,
+			Version:    s.Version,
+			CreatedAt:  s.CreatedAt,
+		})
+	}
+	h.items = loaded
+}
+
+func (h *HubServer) saveHistoryLocked() {
+	persisted := make([]persistedTransferItem, len(h.items))
+	for i, it := range h.items {
+		persisted[i] = persistedTransferItem{
+			ID:         it.ID,
+			Kind:       it.Kind,
+			Sender:     it.Sender,
+			Text:       it.Text,
+			FileName:   it.FileName,
+			StoredName: it.StoredName,
+			Size:       it.Size,
+			SizeText:   it.SizeText,
+			Project:    it.Project,
+			Version:    it.Version,
+			CreatedAt:  it.CreatedAt,
+		}
+	}
+	data, err := json.MarshalIndent(persisted, "", "  ")
+	if err != nil {
+		return
+	}
+	tmpPath := h.historyPath() + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, h.historyPath()); err != nil {
+		_ = os.WriteFile(h.historyPath(), data, 0o644)
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func randomID() string {
@@ -505,6 +603,9 @@ func (h *HubServer) Routes() http.Handler {
 	mux.HandleFunc("/api/text", h.withCORS(h.handleSendText))
 	mux.HandleFunc("/api/upload", h.withCORS(h.handleUpload))
 	mux.HandleFunc("/api/download/", h.withCORS(h.handleDownload))
+	mux.HandleFunc("/api/download-all", h.withCORS(h.handleDownloadAll))
+	mux.HandleFunc("/api/qr", h.withCORS(h.handleQR))
+	mux.HandleFunc("/api/open-dir", h.withCORS(h.handleOpenDir))
 	mux.HandleFunc("/api/events", h.withCORS(h.handleSSE))
 	return mux
 }
@@ -542,19 +643,34 @@ func (h *HubServer) handleInfo(w http.ResponseWriter, r *http.Request) {
 		IPs:        ips,
 		Port:       h.port,
 		Version:    appVersion,
+		StorageDir: h.storageDir,
 	})
 }
 
 func (h *HubServer) handleItems(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		h.mu.RLock()
+		out := make([]TransferItem, len(h.items))
+		copy(out, h.items)
+		h.mu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	case http.MethodDelete:
+		h.mu.Lock()
+		oldItems := h.items
+		h.items = make([]TransferItem, 0, 64)
+		h.saveHistoryLocked()
+		h.mu.Unlock()
+		for _, it := range oldItems {
+			if it.Kind == "file" && it.StoredName != "" {
+				_ = os.Remove(filepath.Join(h.storageDir, it.StoredName))
+			}
+		}
+		h.broadcastUpdate()
+		writeJSON(w, http.StatusOK, map[string]any{"status": "cleared", "count": len(oldItems)})
+	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
 	}
-	h.mu.RLock()
-	out := make([]TransferItem, len(h.items))
-	copy(out, h.items)
-	h.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
 func (h *HubServer) handleSendText(w http.ResponseWriter, r *http.Request) {
@@ -589,6 +705,7 @@ func (h *HubServer) handleSendText(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	h.items = append([]TransferItem{item}, h.items...)
+	h.saveHistoryLocked()
 	h.mu.Unlock()
 	h.broadcastUpdate()
 
@@ -651,6 +768,7 @@ func (h *HubServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	h.items = append([]TransferItem{item}, h.items...)
+	h.saveHistoryLocked()
 	h.mu.Unlock()
 	h.broadcastUpdate()
 
@@ -690,6 +808,110 @@ func (h *HubServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, fullPath)
 }
 
+func (h *HubServer) handleDownloadAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	h.mu.RLock()
+	fileItems := make([]TransferItem, 0)
+	for _, it := range h.items {
+		if it.Kind == "file" && it.StoredName != "" {
+			fileItems = append(fileItems, it)
+		}
+	}
+	h.mu.RUnlock()
+
+	if len(fileItems) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no files available"})
+		return
+	}
+
+	zipName := fmt.Sprintf("FieldKit_收发文件_%s.zip", time.Now().Format("20060102_150405"))
+	encoded := url.PathEscape(zipName)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, zipName, encoded))
+
+	zw := zip.NewWriter(w)
+	usedNames := make(map[string]int)
+	for _, it := range fileItems {
+		fullPath := filepath.Join(h.storageDir, it.StoredName)
+		src, err := os.Open(fullPath)
+		if err != nil {
+			continue
+		}
+		entryName := it.FileName
+		if cnt := usedNames[entryName]; cnt > 0 {
+			ext := filepath.Ext(entryName)
+			base := strings.TrimSuffix(entryName, ext)
+			entryName = fmt.Sprintf("%s_%d%s", base, cnt+1, ext)
+		}
+		usedNames[it.FileName]++
+
+		if fw, err := zw.Create(entryName); err == nil {
+			_, _ = io.Copy(fw, src)
+		}
+		_ = src.Close()
+	}
+	_ = zw.Close()
+}
+
+func (h *HubServer) handleQR(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	text := strings.TrimSpace(r.URL.Query().Get("text"))
+	if text == "" {
+		ip := detectLocalIPv4()
+		text = fmt.Sprintf("http://%s:%d", ip, h.port)
+	}
+	svg, err := renderQRSVG(text)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, svg)
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func openDirectory(dir string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("explorer", dir).Start()
+	case "darwin":
+		return exec.Command("open", dir).Start()
+	default:
+		return exec.Command("xdg-open", dir).Start()
+	}
+}
+
+func (h *HubServer) handleOpenDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "仅允许本机操作打开目录"})
+		return
+	}
+	if err := openDirectory(h.storageDir); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "opened", "dir": h.storageDir})
+}
+
 func (h *HubServer) handleItemDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -713,6 +935,7 @@ func (h *HubServer) handleItemDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if idx >= 0 {
 		h.items = append(h.items[:idx], h.items[idx+1:]...)
+		h.saveHistoryLocked()
 	}
 	h.mu.Unlock()
 
@@ -751,11 +974,17 @@ func (h *HubServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, "data: connected\n\n")
 	flusher.Flush()
 
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
 	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-heartbeat.C:
+			_, _ = fmt.Fprintf(w, ": ping\n\n")
+			flusher.Flush()
 		case msg := <-ch:
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
 			flusher.Flush()
@@ -895,6 +1124,35 @@ func openBrowser(targetURL string) {
 	}
 }
 
+func bindHTTPListener(preferredPort int, maxAttempts int) (net.Listener, int, error) {
+	if preferredPort <= 0 || preferredPort > 65535 {
+		preferredPort = 8765
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for offset := 0; offset < maxAttempts; offset++ {
+		p := preferredPort + offset
+		if p > 65535 {
+			break
+		}
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+		if err == nil {
+			return ln, p, nil
+		}
+		lastErr = err
+	}
+	return nil, 0, lastErr
+}
+
+func pauseBeforeExitOnWindows() {
+	if runtime.GOOS == "windows" {
+		fmt.Print("按回车键退出...")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+}
+
 func main() {
 	hostName, _ := os.Hostname()
 	if hostName == "" {
@@ -907,9 +1165,20 @@ func main() {
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open browser on startup")
 	flag.Parse()
 
-	hub, err := NewHubServer(*name, *port, *dir)
+	ln, actualPort, err := bindHTTPListener(*port, 11)
 	if err != nil {
-		log.Fatalf("初始化存储目录失败: %v", err)
+		fmt.Printf("[错误] 无法监听端口 %d（及后续备用端口）: %v\n", *port, err)
+		fmt.Println("提示：请检查是否已启动另一个 FieldKit-LAN-Hub，或使用 -port 指定其他端口。")
+		pauseBeforeExitOnWindows()
+		os.Exit(1)
+	}
+	defer ln.Close()
+
+	hub, err := NewHubServer(*name, actualPort, *dir)
+	if err != nil {
+		fmt.Printf("[错误] 初始化存储目录失败: %v\n", err)
+		pauseBeforeExitOnWindows()
+		os.Exit(1)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -921,20 +1190,23 @@ func main() {
 	ifaces := listLocalIPv4Interfaces()
 	lanIP := detectLocalIPv4()
 	candidateIPs := collectCandidateLANIPs(ifaces, lanIP)
-	lanURL := fmt.Sprintf("http://%s:%d", lanIP, *port)
-	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)
+	lanURL := fmt.Sprintf("http://%s:%d", lanIP, actualPort)
+	localURL := fmt.Sprintf("http://127.0.0.1:%d", actualPort)
 
 	fmt.Println("========================================")
 	fmt.Printf("  工勘 · 局域网收发终端 v%s (%s)\n", appVersion, hub.deviceName)
+	if actualPort != *port {
+		fmt.Printf("  注意: 默认端口 %d 已被占用，已自动切换为 %d\n", *port, actualPort)
+	}
 	fmt.Printf("  本机访问: %s\n", localURL)
 	fmt.Printf("  手机连接: %s\n", lanURL)
 	if len(candidateIPs) > 1 {
 		for _, extraIP := range candidateIPs[1:] {
-			fmt.Printf("  备选地址: http://%s:%d\n", extraIP, *port)
+			fmt.Printf("  备选地址: http://%s:%d\n", extraIP, actualPort)
 		}
 	}
 	fmt.Printf("  局域网发现: UDP :%d (探测) / :%d (广播信标)\n", discoverPort, beaconPort)
-	fmt.Printf("  保存目录: %s\n", *dir)
+	fmt.Printf("  保存目录: %s\n", hub.storageDir)
 	fmt.Println("  提示: 若手机无法扫描或连接，请在 Windows 防火墙允许本程序访问专用/公用网络")
 	fmt.Println("========================================")
 
@@ -945,8 +1217,9 @@ func main() {
 		}()
 	}
 
-	addr := fmt.Sprintf(":%d", *port)
-	if err := http.ListenAndServe(addr, hub.Routes()); err != nil {
-		log.Fatalf("服务启动失败: %v", err)
+	if err := http.Serve(ln, hub.Routes()); err != nil {
+		fmt.Printf("[错误] 服务异常退出: %v\n", err)
+		pauseBeforeExitOnWindows()
+		os.Exit(1)
 	}
 }

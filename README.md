@@ -76,10 +76,12 @@ flutter build apk --release
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
 | `/api/info` | `GET` | 返回设备名、局域网 IP、端口与版本号 |
-| `/api/items` | `GET` | 获取当前会话全部文件与文本记录 |
+| `/api/items` | `GET` / `DELETE` | 获取当前会话全部文件与文本记录 / 清空全部记录 |
 | `/api/text` | `POST` | 发送文本字段 JSON：`{"sender":"手机端","text":"..."}` |
 | `/api/upload` | `POST` | `multipart/form-data` 上传文件（字段：`file`, `sender`, `project`, `version`） |
 | `/api/download/{id}` | `GET` | 下载指定文件 |
-| `/api/items/{id}` | `DELETE` | 删除记录及对应文件 |
-| `/api/events` | `GET` | SSE 实时推送流（桌面界面即时刷新） |
+| `/api/download-all` | `GET` | 打包下载当前全部文件（`.zip`） |
+| `/api/items/{id}` | `DELETE` | 删除单条记录及对应文件 |
+| `/api/qr` | `GET` | 生成局域网连接二维码 SVG |
+| `/api/events` | `GET` | SSE 实时推送流（桌面端与手机端即时刷新） |
 | UDP `:8766` / `:8767` | 发现 | 手机向各网卡广播 `FIELDKIT_DISCOVER` 至 `:8766`、监听 Windows 端 `:8767` 定时信标，并自动启用网段 TCP/HTTP 探测兜底 |

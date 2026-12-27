@@ -5,13 +5,15 @@ import 'package:camera/camera.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 
 import '../models/models.dart';
 import '../services/export_service.dart';
+import '../services/file_storage_service.dart';
+import '../services/lan_service.dart';
 import '../services/photo_crop_service.dart';
 import '../state/app_state.dart';
+import 'lan_screen.dart';
 
 class PhotoModuleScreen extends StatefulWidget {
   final AppState appState;
@@ -31,11 +33,23 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     ('1:1', '1:1'),
   ];
 
+  // Track background crop/watermark jobs across screen re-entries so Export always waits cleanly.
+  static final Set<Future<void>> _globalPendingPhotoJobs = {};
+
   late int _subTab = widget.initialTab;
   final ExportService _exportService = ExportService();
+  final LanService _lanService = LanService();
   bool _nestedExport = true;
   bool _exporting = false;
+  String? _exportStatus;
   bool _showRatioMenu = false;
+
+  // Archive view state
+  final TextEditingController _archiveSearchCtrl = TextEditingController();
+  String _archiveSearch = '';
+  String _archiveViewMode = 'list'; // 'list' | 'grid' | 'tree'
+  bool _multiSelectMode = false;
+  final Set<String> _selectedPhotoIds = {};
 
   // In-app live camera state
   List<CameraDescription> _cameras = [];
@@ -43,12 +57,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
   int _selectedCameraIndex = 0;
   int _cameraSessionId = 0;
   bool _cameraInitializing = false;
+  bool _cameraPaused = false;
   String? _cameraError;
   bool _capturing = false;
   bool _showShutterFlash = false;
   FlashMode _flashMode = FlashMode.off;
   Directory? _photosDir;
-  final Set<Future<void>> _pendingCrops = {};
 
   // Focus & zoom state
   Offset? _focusUiPos;
@@ -70,19 +84,15 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
   Future<Directory> _ensurePhotosDir() async {
     if (_photosDir != null) return _photosDir!;
-    final docDir = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docDir.path}/fieldkit_photos');
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    _photosDir = dir;
-    return dir;
+    _photosDir = await FileStorageService.ensurePhotosDir();
+    return _photosDir!;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _focusTimer?.cancel();
+    _archiveSearchCtrl.dispose();
     _disposeCamera(notify: false);
     super.dispose();
   }
@@ -107,11 +117,53 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     setState(() {
       _subTab = idx;
       _showRatioMenu = false;
+      if (idx != 1) {
+        _multiSelectMode = false;
+        _selectedPhotoIds.clear();
+      }
     });
     if (leavingCamera) {
-      _disposeCamera();
+      _pauseCameraPreview();
     } else if (enteringCamera) {
-      _initCamera(cameraIndex: _selectedCameraIndex);
+      if (_cameraController != null && _cameraController!.value.isInitialized) {
+        _resumeCameraPreview();
+      } else {
+        _initCamera(cameraIndex: _selectedCameraIndex);
+      }
+    }
+  }
+
+  Future<void> _pauseCameraPreview() async {
+    final ctrl = _cameraController;
+    if (ctrl == null || !ctrl.value.isInitialized || _cameraPaused) return;
+    _cameraPaused = true;
+    try {
+      if (_flashMode == FlashMode.torch) {
+        await ctrl.setFlashMode(FlashMode.off);
+      }
+      await ctrl.pausePreview();
+    } catch (_) {}
+  }
+
+  Future<void> _resumeCameraPreview() async {
+    final ctrl = _cameraController;
+    if (ctrl == null || !ctrl.value.isInitialized) {
+      _cameraPaused = false;
+      await _initCamera(cameraIndex: _selectedCameraIndex);
+      return;
+    }
+    try {
+      if (_cameraPaused) {
+        await ctrl.resumePreview();
+        _cameraPaused = false;
+      }
+      if (_flashMode == FlashMode.torch) {
+        await ctrl.setFlashMode(FlashMode.torch);
+      }
+      if (mounted) setState(() {});
+    } catch (_) {
+      _cameraPaused = false;
+      await _initCamera(cameraIndex: _selectedCameraIndex);
     }
   }
 
@@ -152,6 +204,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
   Future<void> _disposeCamera({bool notify = true}) async {
     _cameraSessionId++;
+    _cameraPaused = false;
     final ctrl = _cameraController;
     _cameraController = null;
     if (notify && mounted) {
@@ -173,6 +226,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
   Future<void> _initCamera({int? cameraIndex}) async {
     final session = ++_cameraSessionId;
+    _cameraPaused = false;
     final prev = _cameraController;
     _cameraController = null;
 
@@ -226,7 +280,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       }
 
       try {
-        await controller.setJpegImageQuality(85);
+        await controller.setJpegImageQuality(widget.appState.photoJpegQuality);
       } catch (_) {}
 
       try {
@@ -235,7 +289,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         }
       } catch (_) {}
 
-      if (_cameras[idx].lensDirection == CameraLensDirection.front && _flashMode == FlashMode.torch) {
+      if (_cameras[idx].lensDirection == CameraLensDirection.front && _flashMode != FlashMode.off) {
         _flashMode = FlashMode.off;
       }
       try {
@@ -269,7 +323,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       if (e.code == 'CameraAccessDenied' ||
           e.code == 'CameraAccessDeniedWithoutPrompt' ||
           e.code == 'cameraPermission') {
-        msg = '未获得相机权限，请在系统设置中允许相机访问后点击重试';
+        msg = '未获得相机权限，请在系统设置 -> 应用权限中允许相机访问后点击重试';
       }
       setState(() {
         _cameraInitializing = false;
@@ -284,28 +338,54 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     }
   }
 
-  Future<void> _toggleTorch() async {
+  Future<void> _cycleFlashMode() async {
     final ctrl = _cameraController;
     if (ctrl == null || !ctrl.value.isInitialized) return;
     if (_cameras.isNotEmpty &&
         _cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.front) {
-      _toast('前置镜头不支持补光灯');
+      _toast('前置镜头不支持闪光灯');
       return;
     }
-    final nextMode = _flashMode == FlashMode.torch ? FlashMode.off : FlashMode.torch;
+    const modes = [FlashMode.off, FlashMode.auto, FlashMode.always, FlashMode.torch];
+    final nextIdx = (modes.indexOf(_flashMode) + 1) % modes.length;
+    final nextMode = modes[nextIdx];
     try {
       await ctrl.setFlashMode(nextMode);
       if (mounted) setState(() => _flashMode = nextMode);
-      _toast(nextMode == FlashMode.torch ? '补光灯：常亮已开启' : '补光灯：已关闭');
+      final label = switch (nextMode) {
+        FlashMode.auto => '闪光灯：自动',
+        FlashMode.always => '闪光灯：拍照闪光',
+        FlashMode.torch => '闪光灯：常亮补光',
+        _ => '闪光灯：已关闭',
+      };
+      _toast(label);
     } catch (_) {
-      _toast('当前镜头不支持补光灯');
+      _toast('当前镜头不支持该闪光模式');
     }
   }
+
+  IconData _flashModeIcon() => switch (_flashMode) {
+        FlashMode.auto => Icons.flash_auto,
+        FlashMode.always => Icons.flash_on,
+        FlashMode.torch => Icons.flashlight_on,
+        _ => Icons.flash_off,
+      };
 
   Future<void> _switchCamera() async {
     if (_cameras.length < 2 || _cameraInitializing) return;
     final nextIndex = (_selectedCameraIndex + 1) % _cameras.length;
     await _initCamera(cameraIndex: nextIndex);
+  }
+
+  Future<void> _resetZoom() async {
+    final ctrl = _cameraController;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final target = 1.0.clamp(_minZoom, _maxZoom);
+    _currentZoom = target;
+    try {
+      await ctrl.setZoomLevel(target);
+      if (mounted) setState(() {});
+    } catch (_) {}
   }
 
   Future<void> _handleTapFocus(TapUpDetails details, BoxConstraints constraints) async {
@@ -355,8 +435,61 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(content: Text(msg), duration: const Duration(milliseconds: 1400)),
+        SnackBar(content: Text(msg), duration: const Duration(milliseconds: 1600)),
       );
+  }
+
+  List<String> _buildWatermarkLines({List<String>? tagsOverride, DateTime? time}) {
+    final st = widget.appState;
+    final now = time ?? DateTime.now();
+    final tags = (tagsOverride ?? st.selectedTags).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final lines = <String>[];
+    if (tags.isNotEmpty) {
+      lines.add(tags.join(' · '));
+    }
+    final dateStr =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    lines.add(st.watermarkShowTime ? '${st.activeProject} · $dateStr' : st.activeProject);
+    if (st.watermarkCustomText.trim().isNotEmpty) {
+      lines.add(st.watermarkCustomText.trim());
+    }
+    return lines;
+  }
+
+  Future<void> _enqueuePhotoProcessing({
+    required String filePath,
+    double? targetRatio,
+    required bool applyWatermark,
+    List<String>? tagsOverride,
+  }) async {
+    WatermarkOverlayData? overlay;
+    List<String>? wmLines;
+    if (applyWatermark) {
+      wmLines = _buildWatermarkLines(tagsOverride: tagsOverride);
+      try {
+        overlay = await renderWatermarkBadgeRgba(lines: wmLines);
+      } catch (_) {}
+    }
+
+    if (targetRatio == null && overlay == null && wmLines == null) return;
+
+    late final Future<void> job;
+    job = processPhotoInPlaceInIsolate(
+      filePath: filePath,
+      targetAspectRatio: targetRatio,
+      watermarkOverlay: overlay,
+      fallbackWatermarkLines: wmLines,
+      jpegQuality: widget.appState.photoJpegQuality,
+    ).then((updated) async {
+      if (updated) {
+        await FileImage(File(filePath)).evict();
+        if (mounted) setState(() {});
+      }
+    }).catchError((_) {}).whenComplete(() {
+      _globalPendingPhotoJobs.remove(job);
+    });
+    _globalPendingPhotoJobs.add(job);
   }
 
   Future<void> _capturePhoto() async {
@@ -372,6 +505,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
     final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
     final targetRatio = _resolveTargetAspectRatio(isLandscape);
+    final shouldWatermark = widget.appState.watermarkEnabled;
+    final snapshotTags = List<String>.from(widget.appState.selectedTags);
 
     setState(() {
       _capturing = true;
@@ -394,24 +529,19 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         destPath: destPath,
       );
 
-      widget.appState.addPhoto(localPath: destPath);
-      final activeTags = widget.appState.selectedTags.where((t) => t.trim().isNotEmpty).toList();
+      widget.appState.addPhoto(localPath: destPath, tagsOverride: snapshotTags);
+      final activeTags = snapshotTags.where((t) => t.trim().isNotEmpty).toList();
       _toast(activeTags.isEmpty ? '已拍摄并归档' : '已拍摄归档 · ${activeTags.join(' / ')}');
 
-      if (targetRatio != null) {
-        late final Future<void> cropFuture;
-        cropFuture = cropPhotoInPlaceInIsolate(
-          filePath: destPath,
-          targetAspectRatio: targetRatio,
-        ).then((updated) async {
-          if (updated) {
-            await FileImage(File(destPath)).evict();
-            if (mounted) setState(() {});
-          }
-        }).catchError((_) {}).whenComplete(() {
-          _pendingCrops.remove(cropFuture);
-        });
-        _pendingCrops.add(cropFuture);
+      if (targetRatio != null || shouldWatermark) {
+        unawaited(
+          _enqueuePhotoProcessing(
+            filePath: destPath,
+            targetRatio: targetRatio,
+            applyWatermark: shouldWatermark,
+            tagsOverride: snapshotTags,
+          ),
+        );
       }
     } on CameraException catch (e) {
       _toast('拍摄失败：${e.description ?? e.code}');
@@ -422,6 +552,67 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         setState(() => _capturing = false);
       }
     }
+  }
+
+  Future<void> _importGalleryPhotos() async {
+    final pickedList = await FilePicker.pickFiles(type: FileType.image);
+    if (pickedList.isEmpty) return;
+
+    int imported = 0;
+    final snapshotTags = List<String>.from(widget.appState.selectedTags);
+    final shouldWatermark = widget.appState.watermarkEnabled;
+    for (final picked in pickedList) {
+      if (picked.path == null) continue;
+      final src = File(picked.path!);
+      if (!await src.exists()) continue;
+      final dst = await FileStorageService.copyToPhotosStorage(src);
+      widget.appState.addPhoto(localPath: dst.path, tagsOverride: snapshotTags);
+      if (shouldWatermark) {
+        unawaited(
+          _enqueuePhotoProcessing(
+            filePath: dst.path,
+            applyWatermark: true,
+            tagsOverride: snapshotTags,
+          ),
+        );
+      }
+      imported++;
+    }
+    if (imported > 0) {
+      _toast('已从相册导入 $imported 张照片并归档');
+    }
+  }
+
+  Future<void> _showQuickProjectSwitcher() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('快速切换当前项目', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              for (final p in widget.appState.projects)
+                ListTile(
+                  dense: true,
+                  title: Text(p),
+                  subtitle: Text('归档 ${widget.appState.photosForProject(p).length} 张'),
+                  trailing: p == widget.appState.activeProject ? const Icon(Icons.check, size: 18) : null,
+                  onTap: () {
+                    widget.appState.switchProject(p);
+                    Navigator.pop(ctx);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _showAddTagDialog(int level) async {
@@ -449,16 +640,91 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: '输入标签名')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+          decoration: const InputDecoration(
+            hintText: '输入标签名（支持逗号批量添加，如：1楼, 2楼）',
+          ),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('添加')),
         ],
       ),
     );
+    ctrl.dispose();
     if (val != null && val.trim().isNotEmpty) {
-      widget.appState.addTagValue(level, val);
+      final parts = val.split(RegExp(r'[,，\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      if (parts.length > 1) {
+        final count = widget.appState.addTagValuesBatch(level, parts);
+        _toast('已批量添加 $count 个标签');
+      } else if (parts.isNotEmpty) {
+        widget.appState.addTagValue(level, parts.first);
+      }
     }
+  }
+
+  Future<void> _showRenameTagDialog(int level, String oldTag) async {
+    final tpl = widget.appState.currentTags;
+    if (tpl == null || level < 0 || level >= tpl.levelCount) return;
+    final ctrl = TextEditingController(text: oldTag);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('重命名「${tpl.levelItems[level].name}」标签', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+          decoration: const InputDecoration(hintText: '输入新的标签名称（子标签完整保留）'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res != null && res.trim().isNotEmpty && res.trim() != oldTag) {
+      final ok = widget.appState.renameTagValue(level, oldTag, res.trim());
+      _toast(ok ? '已重命名为「${res.trim()}」' : '重命名失败：同级已存在相同名称');
+    }
+  }
+
+  Future<void> _showTagActionSheet(int level, String tag) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: Text('重命名标签「$tag」'),
+              subtitle: const Text('下级子标签会完整保留', style: TextStyle(fontSize: 12)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showRenameTagDialog(level, tag);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: Text('删除标签「$tag」', style: const TextStyle(color: Colors.redAccent)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDeleteTag(level, tag);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmDeleteTag(int level, String tag) async {
@@ -505,6 +771,29 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     }
   }
 
+  Future<void> _confirmToggleLevelShared(int lvl, bool makeShared) async {
+    final tpl = widget.appState.currentTags;
+    if (tpl == null || lvl <= 0 || lvl >= tpl.levelCount) return;
+    final levelName = tpl.levelItems[lvl].name;
+    final msg = makeShared
+        ? '将「$levelName」切换为跨分支通用后，会合并各分支下该层级的同名标签并调整树结构，是否继续？'
+        : '将「$levelName」切换为树状归属后，现有通用标签将挂载到当前选中上级分支下，是否继续？';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('切换层级归属模式', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        content: Text(msg),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认切换')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      widget.appState.toggleTemplateLevelShared(lvl, makeShared);
+    }
+  }
+
   Future<void> _showAddLevelDialog() async {
     final tpl = widget.appState.currentTags;
     if (tpl == null) return;
@@ -521,6 +810,8 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               TextField(
                 controller: nameCtrl,
                 autofocus: true,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => Navigator.pop(ctx, true),
                 decoration: InputDecoration(
                   labelText: '第 ${tpl.levelCount + 1} 级名称',
                   hintText: '例如：子区域 / 设备 / 状态',
@@ -546,9 +837,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         ),
       ),
     );
-    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
-      widget.appState.addTemplateLevel(nameCtrl.text.trim(), shared: shared);
-      _toast('已新增层级「${nameCtrl.text.trim()}」');
+    final nameText = nameCtrl.text.trim();
+    nameCtrl.dispose();
+    if (ok == true && nameText.isNotEmpty) {
+      widget.appState.addTemplateLevel(nameText, shared: shared);
+      _toast('已新增层级「$nameText」');
     }
   }
 
@@ -561,15 +854,48 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('重命名第 ${levelIndex + 1} 级', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: '输入新的层级名称')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+          decoration: const InputDecoration(hintText: '输入新的层级名称'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
         ],
       ),
     );
+    ctrl.dispose();
     if (res != null && res.trim().isNotEmpty && res.trim() != oldName) {
       widget.appState.renameTemplateLevel(levelIndex, res.trim());
+    }
+  }
+
+  Future<void> _showRenameTemplateDialog(String key, String oldName) async {
+    final ctrl = TextEditingController(text: oldName);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名标签模板', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+          decoration: const InputDecoration(hintText: '输入新的模板名称'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res != null && res.trim().isNotEmpty && res.trim() != oldName) {
+      widget.appState.renameTagTemplate(key, res.trim());
+      _toast('模板已重命名为「${res.trim()}」');
     }
   }
 
@@ -632,7 +958,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text('标签层级（共 ${levelCtrls.length} 级）',
-                          style: const TextStyle(fontSize: 12, color: Color(0xFF71717A), fontWeight: FontWeight.w500)),
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF52525B), fontWeight: FontWeight.w500)),
                       TextButton.icon(
                         onPressed: () {
                           setDialogState(() {
@@ -651,7 +977,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                         children: [
                           SizedBox(
                             width: 34,
-                            child: Text('${i + 1}级', style: const TextStyle(fontSize: 12, color: Color(0xFF71717A))),
+                            child: Text('${i + 1}级', style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
                           ),
                           Expanded(
                             child: TextField(
@@ -693,15 +1019,16 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     for (final c in levelCtrls) {
       c.dispose();
     }
+    final tplName = nameCtrl.text.trim();
+    nameCtrl.dispose();
 
-    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+    if (ok == true && tplName.isNotEmpty) {
       widget.appState.createTagTemplate(
-        name: nameCtrl.text.trim(),
+        name: tplName,
         levelNames: names.isNotEmpty ? names : ['区域'],
       );
-      _toast('已创建模板「${nameCtrl.text.trim()}」');
+      _toast('已创建模板「$tplName」');
     }
-    nameCtrl.dispose();
   }
 
   Future<void> _confirmDeleteTemplate(String key, String name) async {
@@ -736,52 +1063,55 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       context: context,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('导出标签模板 · ${tpl.name}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              icon: const Icon(Icons.download, size: 16),
-              label: const Text('导出 .json 文件并分享'),
-              onPressed: () async {
-                final f = await _exportService.exportTagTemplateJson(tpl);
-                if (mounted) Navigator.pop(ctx);
-                await SharePlus.instance.share(ShareParams(files: [XFile(f.path)], text: '${tpl.name} 标签模板'));
-              },
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.copy, size: 16),
-              label: const Text('复制 JSON 文本'),
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: tpl.toPrettyJson()));
-                if (mounted) Navigator.pop(ctx);
-                _toast('已复制模板 JSON');
-              },
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.folder_outlined, size: 16),
-              label: const Text('存入全局文件管理'),
-              onPressed: () async {
-                final f = await _exportService.exportTagTemplateJson(tpl);
-                widget.appState.addManagedFile(
-                  name: '${tpl.name}_标签模板.json',
-                  project: '全局',
-                  isGlobal: true,
-                  size: '${(await f.length() / 1024).toStringAsFixed(1)} KB',
-                  note: '导出自「${widget.appState.activeProject}」标签模板',
-                  localPath: f.path,
-                );
-                if (mounted) Navigator.pop(ctx);
-                _toast('已存入全局文件管理');
-              },
-            ),
-          ],
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('导出标签模板 · ${tpl.name}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                icon: const Icon(Icons.download, size: 16),
+                label: const Text('导出 .json 文件并分享'),
+                onPressed: () async {
+                  final f = await _exportService.exportTagTemplateJson(tpl);
+                  if (mounted) Navigator.pop(ctx);
+                  await SharePlus.instance.share(ShareParams(files: [XFile(f.path)], text: '${tpl.name} 标签模板'));
+                },
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.copy, size: 16),
+                label: const Text('复制 JSON 文本'),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: tpl.toPrettyJson()));
+                  if (mounted) Navigator.pop(ctx);
+                  _toast('已复制模板 JSON');
+                },
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.folder_outlined, size: 16),
+                label: const Text('存入全局文件管理'),
+                onPressed: () async {
+                  final f = await _exportService.exportTagTemplateJson(tpl);
+                  final copied = await FileStorageService.copyToManagedStorage(f, '${tpl.name}_标签模板.json');
+                  widget.appState.addManagedFile(
+                    name: '${tpl.name}_标签模板.json',
+                    project: '全局',
+                    isGlobal: true,
+                    size: FileStorageService.formatBytes(await copied.length()),
+                    note: '导出自「${widget.appState.activeProject}」标签模板',
+                    localPath: copied.path,
+                  );
+                  if (mounted) Navigator.pop(ctx);
+                  _toast('已存入全局文件管理');
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -794,59 +1124,62 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
       isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('导入标签模板', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.upload_file, size: 16),
-              label: const Text('从本机选择 .json 文件'),
-              onPressed: () async {
-                final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['json']);
-                if (picked != null && picked.path != null) {
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('导入标签模板', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.upload_file, size: 16),
+                label: const Text('从本机选择 .json 文件'),
+                onPressed: () async {
+                  final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['json']);
+                  if (picked != null && picked.path != null) {
+                    try {
+                      final raw = await File(picked.path!).readAsString();
+                      final name = widget.appState.importTagTemplateJson(raw);
+                      if (mounted) Navigator.pop(ctx);
+                      _toast('已导入模板「$name」');
+                    } catch (e) {
+                      _toast('导入失败：$e');
+                    }
+                  }
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                maxLines: 4,
+                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                decoration: const InputDecoration(
+                  hintText: '或粘贴模板 JSON 文本...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              FilledButton(
+                onPressed: () {
+                  if (ctrl.text.trim().isEmpty) return;
                   try {
-                    final raw = await File(picked.path!).readAsString();
-                    final name = widget.appState.importTagTemplateJson(raw);
-                    if (mounted) Navigator.pop(ctx);
+                    final name = widget.appState.importTagTemplateJson(ctrl.text.trim());
+                    Navigator.pop(ctx);
                     _toast('已导入模板「$name」');
                   } catch (e) {
-                    _toast('导入失败：$e');
+                    _toast('JSON 格式错误：$e');
                   }
-                }
-              },
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: ctrl,
-              maxLines: 4,
-              style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
-              decoration: const InputDecoration(
-                hintText: '或粘贴模板 JSON 文本...',
-                border: OutlineInputBorder(),
+                },
+                child: const Text('解析并应用'),
               ),
-            ),
-            const SizedBox(height: 10),
-            FilledButton(
-              onPressed: () {
-                if (ctrl.text.trim().isEmpty) return;
-                try {
-                  final name = widget.appState.importTagTemplateJson(ctrl.text.trim());
-                  Navigator.pop(ctx);
-                  _toast('已导入模板「$name」');
-                } catch (e) {
-                  _toast('JSON 格式错误：$e');
-                }
-              },
-              child: const Text('解析并应用'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+    ctrl.dispose();
   }
 
   Future<void> _confirmDeletePhoto(PhotoItem item) async {
@@ -867,66 +1200,361 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     );
     if (ok == true) {
       widget.appState.deletePhoto(item.id);
+      _selectedPhotoIds.remove(item.id);
       _toast('已删除照片');
     }
   }
 
-  void _showPhotoPreview(PhotoItem item, int index) {
-    final tagLabel = item.nonEmptyTags.isEmpty ? '未打标' : item.nonEmptyTags.join(' · ');
-    showDialog<void>(
+  Future<void> _confirmBatchDeletePhotos() async {
+    if (_selectedPhotoIds.isEmpty) return;
+    final count = _selectedPhotoIds.length;
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: const Color(0xFF141418),
-        insetPadding: const EdgeInsets.all(16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ClipRRect(
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 420),
-                child: (item.localPath != null && File(item.localPath!).existsSync())
-                    ? InteractiveViewer(child: Image.file(File(item.localPath!), fit: BoxFit.contain))
-                    : const SizedBox(
-                        height: 220,
-                        child: Center(child: Icon(Icons.image_not_supported_outlined, color: Colors.white38, size: 48)),
-                      ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(14),
+      builder: (ctx) => AlertDialog(
+        title: const Text('批量删除照片', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        content: Text('确认永久删除选中的 $count 张归档照片？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      widget.appState.deletePhotos(_selectedPhotoIds);
+      setState(() {
+        _selectedPhotoIds.clear();
+        _multiSelectMode = false;
+      });
+      _toast('已删除 $count 张照片');
+    }
+  }
+
+  Future<void> _editPhotoTagsDialog(PhotoItem item) async {
+    final tpl = widget.appState.currentTags;
+    final levelCount = tpl?.levelCount ?? (item.tags.isNotEmpty ? item.tags.length : 3);
+    final ctrls = List<TextEditingController>.generate(
+      levelCount,
+      (i) => TextEditingController(text: i < item.tags.length ? item.tags[i] : ''),
+    );
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('修改照片标签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(tagLabel, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 4),
-                  Text(item.buildFilename(index), style: const TextStyle(color: Colors.white60, fontSize: 11, fontFamily: 'monospace')),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          _confirmDeletePhoto(item);
-                        },
-                        child: const Text('删除', style: TextStyle(color: Colors.redAccent)),
+                  for (int i = 0; i < levelCount; i++) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TextField(
+                            controller: ctrls[i],
+                            onChanged: (_) => setDialogState(() {}),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: (tpl != null && i < tpl.levelCount) ? tpl.levelItems[i].name : '第 ${i + 1} 级标签',
+                              border: const OutlineInputBorder(),
+                            ),
+                          ),
+                          if (tpl != null && i < tpl.levelCount) ...[
+                            Builder(
+                              builder: (_) {
+                                final currentDraft = ctrls.map((c) => c.text.trim()).toList();
+                                final opts = tpl.getOptionsForLevel(i, currentDraft);
+                                if (opts.isEmpty) return const SizedBox.shrink();
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: opts
+                                        .map(
+                                          (o) => ActionChip(
+                                            label: Text(o, style: const TextStyle(fontSize: 11)),
+                                            onPressed: () {
+                                              ctrls[i].text = o;
+                                              setDialogState(() {});
+                                            },
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ],
                       ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('关闭', style: TextStyle(color: Colors.white)),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ],
               ),
             ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存标签')),
           ],
         ),
       ),
     );
+
+    final updatedTags = ctrls.map((c) => c.text.trim()).toList();
+    for (final c in ctrls) {
+      c.dispose();
+    }
+    if (ok == true) {
+      widget.appState.updatePhotoTags(item.id, updatedTags);
+      _toast('已更新照片标签');
+    }
+  }
+
+  Future<void> _sendSinglePhotoOverLan(PhotoItem item, int index) async {
+    if (item.localPath == null || !await File(item.localPath!).exists()) {
+      _toast('本地图片文件不存在');
+      return;
+    }
+    final dev = widget.appState.activeLanDevice;
+    if (dev == null) {
+      _toast('请先在「局域网传输」中连接 Windows 终端');
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => LanScreen(appState: widget.appState, initialTab: 1)),
+      );
+      return;
+    }
+    try {
+      await _lanService.uploadFile(
+        dev,
+        file: File(item.localPath!),
+        sender: widget.appState.deviceName,
+        project: item.project,
+        fileNameOverride: item.buildFilename(index),
+      );
+      _toast('已发送照片至 ${dev.name}');
+    } catch (_) {
+      _toast('发送失败：请检查与 Windows 端的连接');
+    }
+  }
+
+  void _showPhotoPreview(List<PhotoItem> list, int initialIndex) {
+    final pageCtrl = PageController(initialPage: initialIndex);
+    int current = initialIndex;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final safeIdx = current.clamp(0, list.length - 1);
+          final item = list[safeIdx];
+          final tagLabel = item.nonEmptyTags.isEmpty ? '未打标' : item.nonEmptyTags.join(' · ');
+          final fileExists = item.localPath != null && File(item.localPath!).existsSync();
+
+          return Dialog(
+            backgroundColor: const Color(0xFF141418),
+            insetPadding: const EdgeInsets.all(14),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 4),
+                  child: Row(
+                    children: [
+                      Text(
+                        '${safeIdx + 1} / ${list.length}',
+                        style: const TextStyle(color: Colors.white70, fontSize: 12, fontFamily: 'monospace'),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  height: 360,
+                  child: PageView.builder(
+                    controller: pageCtrl,
+                    itemCount: list.length,
+                    onPageChanged: (idx) => setDialogState(() => current = idx),
+                    itemBuilder: (_, idx) {
+                      final p = list[idx];
+                      final ok = p.localPath != null && File(p.localPath!).existsSync();
+                      return ok
+                          ? InteractiveViewer(child: Image.file(File(p.localPath!), fit: BoxFit.contain))
+                          : const Center(child: Icon(Icons.image_not_supported_outlined, color: Colors.white38, size: 48));
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(tagLabel, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(
+                        item.buildFilename(safeIdx),
+                        style: const TextStyle(color: Colors.white70, fontSize: 11, fontFamily: 'monospace'),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
+                            icon: const Icon(Icons.sell_outlined, size: 15),
+                            label: const Text('改标签', style: TextStyle(fontSize: 12)),
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await _editPhotoTagsDialog(item);
+                            },
+                          ),
+                          if (fileExists)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
+                              icon: const Icon(Icons.share_outlined, size: 15),
+                              label: const Text('分享', style: TextStyle(fontSize: 12)),
+                              onPressed: () async {
+                                await SharePlus.instance.share(
+                                  ShareParams(files: [XFile(item.localPath!)], text: item.buildFilename(safeIdx)),
+                                );
+                              },
+                            ),
+                          if (fileExists)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30)),
+                              icon: const Icon(Icons.wifi_tethering_rounded, size: 15),
+                              label: const Text('局域网发送', style: TextStyle(fontSize: 12)),
+                              onPressed: () => _sendSinglePhotoOverLan(item, safeIdx),
+                            ),
+                          TextButton.icon(
+                            icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                            label: const Text('删除', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _confirmDeletePhoto(item);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    ).whenComplete(pageCtrl.dispose);
+  }
+
+  Future<File?> _buildArchiveZipSafe(List<PhotoItem> photos) async {
+    setState(() {
+      _exporting = true;
+      _exportStatus = '正在等待照片处理完成...';
+    });
+    try {
+      if (_globalPendingPhotoJobs.isNotEmpty) {
+        await Future.wait(List<Future<void>>.from(_globalPendingPhotoJobs));
+      }
+      if (mounted) setState(() => _exportStatus = '正在后台打包 ${photos.length} 张照片...');
+      // Export chronologically (oldest first) while preserving stable seqNo filenames
+      final ordered = photos.reversed.toList();
+      final zipFile = await _exportService.buildPhotoArchiveZip(
+        projectName: widget.appState.activeProject,
+        photos: ordered,
+        nestedFolders: _nestedExport,
+      );
+      return zipFile;
+    } catch (e) {
+      _toast('打包失败：$e');
+      return null;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _exportStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _exportAndSharePhotos(List<PhotoItem> photos) async {
+    final zipFile = await _buildArchiveZipSafe(photos);
+    if (zipFile == null) return;
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(zipFile.path)], text: '${widget.appState.activeProject} 照片归档包'),
+    );
+  }
+
+  Future<void> _exportAndSendViaLan(List<PhotoItem> photos) async {
+    final dev = widget.appState.activeLanDevice;
+    if (dev == null) {
+      _toast('请先在「局域网传输」中连接 Windows 终端');
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => LanScreen(appState: widget.appState, initialTab: 1)),
+      );
+      return;
+    }
+    final zipFile = await _buildArchiveZipSafe(photos);
+    if (zipFile == null) return;
+    setState(() {
+      _exporting = true;
+      _exportStatus = '正在上传至 ${dev.name}...';
+    });
+    try {
+      await _lanService.uploadFile(
+        dev,
+        file: zipFile,
+        sender: widget.appState.deviceName,
+        project: widget.appState.activeProject,
+        onProgress: (sent, total) {
+          if (!mounted || total <= 0) return;
+          setState(() => _exportStatus = '正在上传至 ${dev.name} (${(sent * 100 / total).round()}%)...');
+        },
+      );
+      _toast('已发送归档包至 ${dev.name}');
+    } catch (_) {
+      _toast('局域网发送失败：请检查与 ${dev.name} 的连接');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _exportStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _exportAndSaveToFileManager(List<PhotoItem> photos) async {
+    final zipFile = await _buildArchiveZipSafe(photos);
+    if (zipFile == null) return;
+    final zipName = zipFile.path.split(Platform.pathSeparator).last;
+    final copied = await FileStorageService.copyToManagedStorage(zipFile, zipName);
+    final sizeText = FileStorageService.formatBytes(await copied.length());
+    widget.appState.addManagedFile(
+      name: zipName,
+      project: widget.appState.activeProject,
+      size: sizeText,
+      note: '归档导出 (${photos.length} 张)',
+      localPath: copied.path,
+    );
+    _toast('归档包已存入文件管理');
   }
 
   @override
@@ -967,11 +1595,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
 
   Widget _subTabBtn(int idx, String label, bool isDark) {
     final active = _subTab == idx;
-    return GestureDetector(
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
       onTap: () => _selectSubTab(idx),
       child: Container(
+        constraints: const BoxConstraints(minHeight: 34),
+        alignment: Alignment.center,
         margin: const EdgeInsets.symmetric(horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: active ? (isDark ? Colors.white : const Color(0xFF18181B)) : Colors.transparent,
           borderRadius: BorderRadius.circular(999),
@@ -979,11 +1610,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13,
             fontWeight: FontWeight.w500,
             color: active
                 ? (isDark ? const Color(0xFF18181B) : Colors.white)
-                : (isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A)),
+                : (isDark ? const Color(0xFFD4D4D8) : const Color(0xFF52525B)),
           ),
         ),
       ),
@@ -1030,7 +1661,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white70),
             ),
             SizedBox(height: 12),
-            Text('正在启动摄像头...', style: TextStyle(color: Colors.white54, fontSize: 12)),
+            Text('正在启动摄像头...', style: TextStyle(color: Colors.white70, fontSize: 12)),
           ],
         ),
       );
@@ -1042,22 +1673,22 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.videocam_off_outlined, color: Colors.white38, size: 40),
+            const Icon(Icons.videocam_off_outlined, color: Colors.white54, size: 42),
             const SizedBox(height: 10),
             Text(
               _cameraError ?? '相机未启动',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white60, fontSize: 12),
+              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
             ),
             const SizedBox(height: 14),
             OutlinedButton.icon(
               onPressed: () => _initCamera(cameraIndex: _selectedCameraIndex),
               style: OutlinedButton.styleFrom(
                 foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white30),
+                side: const BorderSide(color: Colors.white38),
               ),
               icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('重试启动相机', style: TextStyle(fontSize: 12)),
+              label: const Text('重试启动相机', style: TextStyle(fontSize: 13)),
             ),
           ],
         ),
@@ -1065,567 +1696,960 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     );
   }
 
-  Widget _buildCameraBody() {
+  Widget _buildViewfinderBox(bool isLandscape) {
+    final st = widget.appState;
+    final targetRatio = _resolveTargetAspectRatio(isLandscape);
+    final wmLines = _buildWatermarkLines();
+
+    return Container(
+      margin: isLandscape ? const EdgeInsets.fromLTRB(12, 4, 8, 12) : const EdgeInsets.fromLTRB(12, 4, 12, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final area = Size(constraints.maxWidth, constraints.maxHeight);
+          final cropRect = _computeCropRect(area, targetRatio);
+          final showCropGuide = targetRatio != null &&
+              _cameraController != null &&
+              _cameraController!.value.isInitialized;
+          final watermarkLeft = (cropRect.left + 10).clamp(10.0, area.width);
+          final watermarkBottom = (area.height - cropRect.bottom + 10).clamp(10.0, area.height);
+
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildLiveViewfinderContent(constraints),
+
+              if (showCropGuide)
+                IgnorePointer(
+                  child: CustomPaint(painter: _CropFrameOverlayPainter(cropRect: cropRect)),
+                ),
+
+              if (st.gridEnabled)
+                IgnorePointer(
+                  child: CustomPaint(painter: _GridPainter(rect: cropRect)),
+                ),
+
+              if (_focusUiPos != null)
+                Positioned(
+                  left: (_focusUiPos!.dx - 26).clamp(8.0, (area.width - 60).clamp(8.0, double.infinity)),
+                  top: (_focusUiPos!.dy - 26).clamp(8.0, (area.height - 60).clamp(8.0, double.infinity)),
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFFACC15), width: 1.6),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Top-Left Aspect Ratio Selector + Tappable Zoom Reset Badge
+              Positioned(
+                top: 10,
+                left: 10,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!_showRatioMenu)
+                      GestureDetector(
+                        onTap: () => setState(() => _showRatioMenu = true),
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.aspect_ratio, size: 15, color: Colors.white),
+                              const SizedBox(width: 5),
+                              Text(
+                                _ratioLabel(st.cameraAspectRatio),
+                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      Container(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (key, label) in _ratioOptions)
+                              GestureDetector(
+                                onTap: () {
+                                  st.setCameraAspectRatio(key);
+                                  setState(() => _showRatioMenu = false);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: st.cameraAspectRatio == key ? Colors.white : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: st.cameraAspectRatio == key ? const Color(0xFF18181B) : Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    if (!_showRatioMenu && (_currentZoom - 1.0).abs() > 0.05) ...[
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: _resetZoom,
+                        child: Container(
+                          height: 36,
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: Text(
+                            '${_currentZoom.toStringAsFixed(1)}x ↺',
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // Top-Right Viewfinder Controls (40x40 touch targets + tooltips)
+              if (!_showRatioMenu)
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Row(
+                    children: [
+                      _glassIconBtn(
+                        icon: _flashModeIcon(),
+                        tooltip: '切换闪光灯模式',
+                        active: _flashMode != FlashMode.off,
+                        onTap: _cycleFlashMode,
+                      ),
+                      if (_cameras.length > 1) ...[
+                        const SizedBox(width: 8),
+                        _glassIconBtn(
+                          icon: Icons.cameraswitch_outlined,
+                          tooltip: '切换前后镜头',
+                          active: false,
+                          onTap: _switchCamera,
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      _glassIconBtn(
+                        icon: Icons.grid_3x3,
+                        tooltip: '九宫格参考线',
+                        active: st.gridEnabled,
+                        onTap: st.toggleGrid,
+                      ),
+                      const SizedBox(width: 8),
+                      _glassIconBtn(
+                        icon: Icons.branding_watermark_outlined,
+                        tooltip: '水印开关（实拍自动烧录）',
+                        active: st.watermarkEnabled,
+                        onTap: st.toggleWatermark,
+                      ),
+                    ],
+                  ),
+                ),
+
+              // Live Watermark Preview (matches burned-in image watermark)
+              if (st.watermarkEnabled && wmLines.isNotEmpty)
+                Positioned(
+                  left: watermarkLeft,
+                  bottom: watermarkBottom,
+                  right: 10,
+                  child: IgnorePointer(
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int i = 0; i < wmLines.length; i++)
+                              Text(
+                                wmLines[i],
+                                style: TextStyle(
+                                  color: i == 0 ? Colors.white : Colors.white70,
+                                  fontSize: i == 0 ? 11 : 10,
+                                  fontWeight: i == 0 ? FontWeight.w600 : FontWeight.normal,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _showShutterFlash ? 0.55 : 0.0,
+                  duration: const Duration(milliseconds: 100),
+                  child: Container(color: Colors.white),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTagSelectorBox({double maxHeight = 172}) {
     final st = widget.appState;
     final tpl = st.currentTags;
-    final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
-    final targetRatio = _resolveTargetAspectRatio(isLandscape);
-    final activeTagText = st.selectedTags.where((t) => t.trim().isNotEmpty).join(' · ');
+    if (tpl == null) {
+      return GestureDetector(
+        onTap: () => _selectSubTab(2),
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF141418),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.sell_outlined, size: 16, color: Colors.white70),
+              SizedBox(width: 8),
+              Text('暂无标签模板，点击前往「标签」新建或导入', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ],
+          ),
+        ),
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (int lvl = 0; lvl < tpl.levelCount; lvl++)
+                Builder(
+                  builder: (_) {
+                    final levelItem = tpl.levelItems[lvl];
+                    final opts = tpl.getOptionsForLevel(lvl, st.selectedTags);
+                    final selectedVal = lvl < st.selectedTags.length ? st.selectedTags[lvl] : '';
+                    final missingParent = tpl.missingParentLevelName(lvl, st.selectedTags);
 
-    final projectPhotos = st.currentProjectPhotos;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 56,
+                            child: Text(
+                              levelItem.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 12),
+                            ),
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final opt in opts)
+                                    GestureDetector(
+                                      onTap: () => st.selectTag(lvl, opt),
+                                      onLongPress: () => _showTagActionSheet(lvl, opt),
+                                      child: Container(
+                                        constraints: const BoxConstraints(minHeight: 30),
+                                        alignment: Alignment.center,
+                                        margin: const EdgeInsets.only(right: 6),
+                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: selectedVal == opt ? Colors.white.withValues(alpha: 0.18) : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: selectedVal == opt ? Border.all(color: Colors.white38) : null,
+                                        ),
+                                        child: Text(
+                                          opt,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: selectedVal == opt ? Colors.white : const Color(0xFFD4D4D8),
+                                            fontWeight: selectedVal == opt ? FontWeight.w600 : FontWeight.normal,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  GestureDetector(
+                                    onTap: () => _showAddTagDialog(lvl),
+                                    child: Container(
+                                      height: 30,
+                                      padding: EdgeInsets.symmetric(horizontal: opts.isEmpty ? 10 : 7),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white12,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.add, size: 15, color: Colors.white),
+                                          if (opts.isEmpty) ...[
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              missingParent != null ? '先选$missingParent' : '添加',
+                                              style: const TextStyle(fontSize: 11, color: Colors.white70),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  '长按标签可重命名或删除 · 点左下水印归属项目',
+                  style: TextStyle(fontSize: 10, color: Color(0xFF71717A)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShutterBar() {
+    final projectPhotos = widget.appState.currentProjectPhotos;
     final latestPhotoPath =
         (projectPhotos.isNotEmpty && projectPhotos.first.localPath != null && File(projectPhotos.first.localPath!).existsSync())
             ? projectPhotos.first.localPath!
             : null;
 
-    final isTorchOn = _flashMode == FlashMode.torch;
-    final flashIcon = isTorchOn ? Icons.flashlight_on : Icons.flashlight_off;
-
-    return Column(
-      children: [
-        // Full-Bleed Live In-App Viewfinder (no harsh black bars for any aspect ratio)
-        Expanded(
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF141418),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final area = Size(constraints.maxWidth, constraints.maxHeight);
-                final cropRect = _computeCropRect(area, targetRatio);
-                final showCropGuide = targetRatio != null &&
-                    _cameraController != null &&
-                    _cameraController!.value.isInitialized;
-                final watermarkLeft = (cropRect.left + 10).clamp(10.0, area.width);
-                final watermarkBottom = (area.height - cropRect.bottom + 10).clamp(10.0, area.height);
-
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // 1. Always full-bleed live camera feed
-                    _buildLiveViewfinderContent(constraints),
-
-                    // 2. Translucent "view outside the frame" crop guide (when not in full mode)
-                    if (showCropGuide)
-                      IgnorePointer(
-                        child: CustomPaint(
-                          painter: _CropFrameOverlayPainter(cropRect: cropRect),
-                        ),
-                      ),
-
-                    // 3. 3x3 Rule-of-Thirds Grid inside active capture frame
-                    if (st.gridEnabled)
-                      IgnorePointer(
-                        child: CustomPaint(painter: _GridPainter(rect: cropRect)),
-                      ),
-
-                    // 4. Tap-to-Focus Indicator
-                    if (_focusUiPos != null)
-                      Positioned(
-                        left: (_focusUiPos!.dx - 26).clamp(8.0, (area.width - 60).clamp(8.0, double.infinity)),
-                        top: (_focusUiPos!.dy - 26).clamp(8.0, (area.height - 60).clamp(8.0, double.infinity)),
-                        child: IgnorePointer(
-                          child: Container(
-                            width: 52,
-                            height: 52,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: const Color(0xFFFACC15), width: 1.6),
-                            ),
-                          ),
-                        ),
-                      ),
-
-                    // 5. Top-Left Aspect Ratio Selector + Zoom Badge
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (!_showRatioMenu)
-                            GestureDetector(
-                              onTap: () => setState(() => _showRatioMenu = true),
-                              child: Container(
-                                height: 30,
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: Colors.white24),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.aspect_ratio, size: 14, color: Colors.white),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      _ratioLabel(st.cameraAspectRatio),
-                                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            )
-                          else
-                            Container(
-                              height: 30,
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.black87,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: Colors.white24),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (final (key, label) in _ratioOptions)
-                                    GestureDetector(
-                                      onTap: () {
-                                        st.setCameraAspectRatio(key);
-                                        setState(() => _showRatioMenu = false);
-                                      },
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: st.cameraAspectRatio == key ? Colors.white : Colors.transparent,
-                                          borderRadius: BorderRadius.circular(999),
-                                        ),
-                                        child: Text(
-                                          label,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: st.cameraAspectRatio == key ? const Color(0xFF18181B) : Colors.white70,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          if (!_showRatioMenu && (_currentZoom - 1.0).abs() > 0.05) ...[
-                            const SizedBox(width: 6),
-                            IgnorePointer(
-                              child: Container(
-                                height: 30,
-                                alignment: Alignment.center,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: Colors.white12),
-                                ),
-                                child: Text(
-                                  '${_currentZoom.toStringAsFixed(1)}x',
-                                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-
-                    // 6. Top-Right Viewfinder Controls (Flash, Switch Camera, Grid, Watermark)
-                    if (!_showRatioMenu)
-                      Positioned(
-                        top: 10,
-                        right: 10,
-                        child: Row(
-                          children: [
-                            _glassIconBtn(
-                              icon: flashIcon,
-                              active: isTorchOn,
-                              onTap: _toggleTorch,
-                            ),
-                            if (_cameras.length > 1) ...[
-                              const SizedBox(width: 8),
-                              _glassIconBtn(
-                                icon: Icons.cameraswitch_outlined,
-                                active: false,
-                                onTap: _switchCamera,
-                              ),
-                            ],
-                            const SizedBox(width: 8),
-                            _glassIconBtn(
-                              icon: Icons.grid_3x3,
-                              active: st.gridEnabled,
-                              onTap: st.toggleGrid,
-                            ),
-                            const SizedBox(width: 8),
-                            _glassIconBtn(
-                              icon: Icons.branding_watermark_outlined,
-                              active: st.watermarkEnabled,
-                              onTap: st.toggleWatermark,
-                            ),
-                          ],
-                        ),
-                      ),
-
-                    // 7. Live Watermark Overlay inside active frame
-                    if (st.watermarkEnabled)
-                      Positioned(
-                        left: watermarkLeft,
-                        bottom: watermarkBottom,
-                        right: 10,
-                        child: IgnorePointer(
-                          child: Align(
-                            alignment: Alignment.bottomLeft,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: Colors.black54,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: Colors.white12),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (activeTagText.isNotEmpty)
-                                    Text(
-                                      activeTagText,
-                                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
-                                    ),
-                                  Text(st.activeProject, style: const TextStyle(color: Colors.white70, fontSize: 10)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-
-                    // 8. Subtle Shutter Flash Feedback
-                    IgnorePointer(
-                      child: AnimatedOpacity(
-                        opacity: _showShutterFlash ? 0.55 : 0.0,
-                        duration: const Duration(milliseconds: 100),
-                        child: Container(color: Colors.white),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ),
-
-        // Dynamic N-Row Horizontal Scroll Tag Selector
-        if (tpl == null)
-          GestureDetector(
-            onTap: () => _selectSubTab(2),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 10, 28, 14),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          InkWell(
+            onTap: () => _selectSubTab(1),
+            borderRadius: BorderRadius.circular(12),
             child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              width: 48,
+              height: 48,
               decoration: BoxDecoration(
-                color: const Color(0xFF141418),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: Colors.white10),
+                color: Colors.white10,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white24),
               ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  Icon(Icons.sell_outlined, size: 15, color: Colors.white54),
-                  SizedBox(width: 8),
-                  Text('暂无标签模板，点击前往「标签」新建或导入', style: TextStyle(color: Colors.white60, fontSize: 12)),
+                  if (latestPhotoPath != null) Image.file(File(latestPhotoPath), fit: BoxFit.cover),
+                  Container(
+                    color: latestPhotoPath != null ? Colors.black38 : Colors.transparent,
+                    alignment: Alignment.center,
+                    child: Text(
+                      '${projectPhotos.length}',
+                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
                 ],
               ),
             ),
-          )
-        else
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF141418),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white10),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 164),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (int lvl = 0; lvl < tpl.levelCount; lvl++)
-                      Builder(
-                        builder: (_) {
-                          final levelItem = tpl.levelItems[lvl];
-                          final opts = tpl.getOptionsForLevel(lvl, st.selectedTags);
-                          final selectedVal = lvl < st.selectedTags.length ? st.selectedTags[lvl] : '';
-                          final missingParent = tpl.missingParentLevelName(lvl, st.selectedTags);
-
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 40,
-                                  child: Text(
-                                    levelItem.name,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Color(0xFF71717A), fontSize: 11),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(
-                                      children: [
-                                        for (final opt in opts)
-                                          GestureDetector(
-                                            onTap: () => st.selectTag(lvl, opt),
-                                            onLongPress: () => _confirmDeleteTag(lvl, opt),
-                                            child: Container(
-                                              margin: const EdgeInsets.only(right: 6),
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                              decoration: BoxDecoration(
-                                                color: selectedVal == opt ? Colors.white.withOpacity(0.16) : Colors.transparent,
-                                                borderRadius: BorderRadius.circular(8),
-                                                border: selectedVal == opt ? Border.all(color: Colors.white24) : null,
-                                              ),
-                                              child: Text(
-                                                opt,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  color: selectedVal == opt ? Colors.white : const Color(0xFFA1A1AA),
-                                                  fontWeight: selectedVal == opt ? FontWeight.w600 : FontWeight.normal,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        GestureDetector(
-                                          onTap: () => _showAddTagDialog(lvl),
-                                          child: Container(
-                                            height: 24,
-                                            padding: EdgeInsets.symmetric(horizontal: opts.isEmpty ? 8 : 5),
-                                            decoration: BoxDecoration(
-                                              color: Colors.white10,
-                                              borderRadius: BorderRadius.circular(8),
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                const Icon(Icons.add, size: 14, color: Colors.white70),
-                                                if (opts.isEmpty) ...[
-                                                  const SizedBox(width: 3),
-                                                  Text(
-                                                    missingParent != null ? '先选$missingParent' : '添加',
-                                                    style: const TextStyle(fontSize: 10, color: Colors.white54),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              ),
-            ),
           ),
-
-        // Shutter Bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(28, 12, 28, 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              InkWell(
-                onTap: () => _selectSubTab(1),
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: 44,
-                  height: 44,
+          GestureDetector(
+            onTap: _capturing ? null : _capturePhoto,
+            child: AnimatedScale(
+              scale: _capturing ? 0.92 : 1.0,
+              duration: const Duration(milliseconds: 90),
+              child: Container(
+                width: 68,
+                height: 68,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 2.5),
+                ),
+                child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: Colors.white10,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white24),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (latestPhotoPath != null) Image.file(File(latestPhotoPath), fit: BoxFit.cover),
-                      Container(
-                        color: latestPhotoPath != null ? Colors.black38 : Colors.transparent,
-                        alignment: Alignment.center,
-                        child: Text(
-                          '${projectPhotos.length}',
-                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
+                    shape: BoxShape.circle,
+                    color: _capturing ? Colors.white70 : Colors.white,
                   ),
                 ),
               ),
-              GestureDetector(
-                onTap: _capturing ? null : _capturePhoto,
-                child: AnimatedScale(
-                  scale: _capturing ? 0.92 : 1.0,
-                  duration: const Duration(milliseconds: 90),
-                  child: Container(
-                    width: 64,
-                    height: 64,
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 2.5),
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: _capturing ? Colors.white70 : Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: () => _selectSubTab(3),
-                style: IconButton.styleFrom(backgroundColor: Colors.white10, foregroundColor: Colors.white),
-                icon: const Icon(Icons.download_outlined),
-              ),
-            ],
+            ),
           ),
-        ),
-      ],
+          IconButton(
+            tooltip: '导出归档',
+            onPressed: () => _selectSubTab(3),
+            style: IconButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              backgroundColor: Colors.white12,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.download_outlined),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _glassIconBtn({required IconData icon, required bool active, required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 30,
-        height: 30,
-        decoration: BoxDecoration(
-          color: active ? Colors.white : Colors.black54,
-          shape: BoxShape.circle,
-          border: Border.all(color: active ? Colors.white : Colors.white24),
+  Widget _buildCameraBody() {
+    final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
+    if (isLandscape) {
+      return SafeArea(
+        top: false,
+        child: Row(
+          children: [
+            Expanded(flex: 3, child: _buildViewfinderBox(true)),
+            SizedBox(
+              width: 270,
+              child: Column(
+                children: [
+                  Expanded(child: Center(child: _buildTagSelectorBox(maxHeight: 220))),
+                  _buildShutterBar(),
+                ],
+              ),
+            ),
+          ],
         ),
-        child: Icon(icon, size: 15, color: active ? const Color(0xFF18181B) : Colors.white),
+      );
+    }
+
+    return SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          Expanded(child: _buildViewfinderBox(false)),
+          _buildTagSelectorBox(),
+          _buildShutterBar(),
+        ],
+      ),
+    );
+  }
+
+  Widget _glassIconBtn({
+    required IconData icon,
+    required String tooltip,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: active ? Colors.white : Colors.black54,
+            shape: BoxShape.circle,
+            border: Border.all(color: active ? Colors.white : Colors.white24),
+          ),
+          child: Icon(icon, size: 19, color: active ? const Color(0xFF18181B) : Colors.white),
+        ),
       ),
     );
   }
 
   Widget _buildProjectContextBar(String projectName, {String? trailingText}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE4E4E7)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.folder_outlined, size: 15, color: Color(0xFF52525B)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              '当前项目：$projectName',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Color(0xFF27272A)),
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: _showQuickProjectSwitcher,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFFE4E4E7)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.folder_outlined, size: 16, color: Color(0xFF3F3F46)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '当前项目：$projectName',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Color(0xFF18181B)),
+              ),
             ),
-          ),
-          if (trailingText != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              trailingText,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
-            ),
+            if (trailingText != null) ...[
+              const SizedBox(width: 8),
+              Text(
+                trailingText,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
+              ),
+            ],
+            const SizedBox(width: 4),
+            const Icon(Icons.swap_horiz, size: 16, color: Color(0xFF71717A)),
           ],
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildArchiveBody() {
     final st = widget.appState;
-    final photos = st.currentProjectPhotos;
-    if (photos.isEmpty) {
+    final allPhotos = st.currentProjectPhotos;
+    if (allPhotos.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            '当前项目「${st.activeProject}」暂无已拍摄的归档照片',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Color(0xFFA1A1AA)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '当前项目「${st.activeProject}」暂无已拍摄的归档照片',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF52525B), fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: _importGalleryPhotos,
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                label: const Text('从相册导入照片归档'),
+              ),
+            ],
           ),
         ),
       );
     }
+
+    final photos = allPhotos.where((p) => p.matchesQuery(_archiveSearch)).toList();
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: _buildProjectContextBar(st.activeProject, trailingText: '共 ${allPhotos.length} 张'),
         ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: photos.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
-            itemBuilder: (context, i) {
-              final p = photos[i];
-              final tagTitle = p.nonEmptyTags.isEmpty ? '未打标照片' : p.nonEmptyTags.join(' / ');
-              return InkWell(
-                onTap: () => _showPhotoPreview(p, i),
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFE4E4E7)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _archiveSearchCtrl,
+                  onChanged: (v) => setState(() => _archiveSearch = v),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: _archiveSearch.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () {
+                              _archiveSearchCtrl.clear();
+                              setState(() => _archiveSearch = '');
+                            },
+                          )
+                        : null,
+                    hintText: '搜索标签或日期...',
+                    filled: true,
+                    fillColor: Colors.white,
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: Color(0xFFE4E4E7)),
+                    ),
                   ),
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.outlined(
+                tooltip: '从相册导入照片',
+                onPressed: _importGalleryPhotos,
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 19),
+              ),
+            ],
+          ),
+        ),
+        // View mode switcher & multi-select bar
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          child: Row(
+            children: [
+              _archiveModeChip('list', '列表'),
+              const SizedBox(width: 6),
+              _archiveModeChip('grid', '网格'),
+              const SizedBox(width: 6),
+              _archiveModeChip('tree', '目录'),
+              const Spacer(),
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _multiSelectMode = !_multiSelectMode;
+                    _selectedPhotoIds.clear();
+                  });
+                },
+                child: Text(_multiSelectMode ? '取消多选' : '多选', style: const TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ),
+        if (_multiSelectMode)
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFF18181B),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Text('已选 ${_selectedPhotoIds.length} 张', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                const Spacer(),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      if (_selectedPhotoIds.length == photos.length) {
+                        _selectedPhotoIds.clear();
+                      } else {
+                        _selectedPhotoIds.addAll(photos.map((e) => e.id));
+                      }
+                    });
+                  },
+                  child: const Text('全选', style: TextStyle(color: Colors.white, fontSize: 12)),
+                ),
+                TextButton(
+                  onPressed: _selectedPhotoIds.isEmpty
+                      ? null
+                      : () {
+                          final picked = photos.where((p) => _selectedPhotoIds.contains(p.id)).toList();
+                          _exportAndSharePhotos(picked);
+                        },
+                  child: const Text('导出所选', style: TextStyle(color: Colors.white, fontSize: 12)),
+                ),
+                TextButton(
+                  onPressed: _selectedPhotoIds.isEmpty ? null : _confirmBatchDeletePhotos,
+                  child: const Text('删除', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: photos.isEmpty
+              ? const Center(child: Text('无匹配照片', style: TextStyle(color: Color(0xFF52525B))))
+              : switch (_archiveViewMode) {
+                  'grid' => _buildArchiveGrid(photos),
+                  'tree' => _buildArchiveTree(photos),
+                  _ => _buildArchiveList(photos),
+                },
+        ),
+      ],
+    );
+  }
+
+  Widget _archiveModeChip(String key, String label) {
+    final active = _archiveViewMode == key;
+    return ChoiceChip(
+      label: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46))),
+      selected: active,
+      selectedColor: const Color(0xFF18181B),
+      backgroundColor: Colors.white,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      onSelected: (_) => setState(() => _archiveViewMode = key),
+    );
+  }
+
+  Widget _buildArchiveList(List<PhotoItem> photos) {
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      itemCount: photos.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      itemBuilder: (context, i) {
+        final p = photos[i];
+        final tagTitle = p.nonEmptyTags.isEmpty ? '未打标照片' : p.nonEmptyTags.join(' / ');
+        final selected = _selectedPhotoIds.contains(p.id);
+        return InkWell(
+          onTap: () {
+            if (_multiSelectMode) {
+              setState(() {
+                if (selected) {
+                  _selectedPhotoIds.remove(p.id);
+                } else {
+                  _selectedPhotoIds.add(p.id);
+                }
+              });
+            } else {
+              _showPhotoPreview(photos, i);
+            }
+          },
+          onLongPress: () {
+            setState(() {
+              _multiSelectMode = true;
+              _selectedPhotoIds.add(p.id);
+            });
+          },
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: selected ? const Color(0xFF18181B) : const Color(0xFFE4E4E7)),
+            ),
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                if (_multiSelectMode)
+                  Checkbox(
+                    value: selected,
+                    onChanged: (v) {
+                      setState(() {
+                        if (v == true) {
+                          _selectedPhotoIds.add(p.id);
+                        } else {
+                          _selectedPhotoIds.remove(p.id);
+                        }
+                      });
+                    },
+                  ),
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
+                  clipBehavior: Clip.antiAlias,
+                  child: (p.localPath != null && File(p.localPath!).existsSync())
+                      ? Image.file(File(p.localPath!), fit: BoxFit.cover)
+                      : const Icon(Icons.image_outlined, color: Color(0xFF71717A)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(color: const Color(0xFFF4F4F5), borderRadius: BorderRadius.circular(10)),
-                        clipBehavior: Clip.antiAlias,
-                        child: (p.localPath != null && File(p.localPath!).existsSync())
-                            ? Image.file(File(p.localPath!), fit: BoxFit.cover)
-                            : const Icon(Icons.image_outlined, color: Color(0xFFA1A1AA)),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(tagTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                            const SizedBox(height: 4),
-                            Text(p.buildFilename(i), style: const TextStyle(fontSize: 11, color: Color(0xFF71717A), fontFamily: 'monospace')),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '删除照片',
-                        icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFA1A1AA)),
-                        onPressed: () => _confirmDeletePhoto(p),
-                      ),
+                      Text(tagTitle, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(p.buildFilename(i), style: const TextStyle(fontSize: 11, color: Color(0xFF52525B), fontFamily: 'monospace')),
                     ],
                   ),
                 ),
-              );
-            },
+                if (!_multiSelectMode) ...[
+                  IconButton(
+                    tooltip: '修改标签',
+                    icon: const Icon(Icons.sell_outlined, size: 19, color: Color(0xFF52525B)),
+                    onPressed: () => _editPhotoTagsDialog(p),
+                  ),
+                  IconButton(
+                    tooltip: '删除照片',
+                    icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFF71717A)),
+                    onPressed: () => _confirmDeletePhoto(p),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-      ],
+        );
+      },
+    );
+  }
+
+  Widget _buildArchiveGrid(List<PhotoItem> photos) {
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+      ),
+      itemCount: photos.length,
+      itemBuilder: (context, i) {
+        final p = photos[i];
+        final selected = _selectedPhotoIds.contains(p.id);
+        final tagTitle = p.nonEmptyTags.isEmpty ? '未打标' : p.nonEmptyTags.last;
+        return GestureDetector(
+          onTap: () {
+            if (_multiSelectMode) {
+              setState(() {
+                if (selected) {
+                  _selectedPhotoIds.remove(p.id);
+                } else {
+                  _selectedPhotoIds.add(p.id);
+                }
+              });
+            } else {
+              _showPhotoPreview(photos, i);
+            }
+          },
+          onLongPress: () {
+            setState(() {
+              _multiSelectMode = true;
+              _selectedPhotoIds.add(p.id);
+            });
+          },
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? const Color(0xFF18181B) : const Color(0xFFE4E4E7),
+                width: selected ? 2.5 : 1,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (p.localPath != null && File(p.localPath!).existsSync())
+                  Image.file(File(p.localPath!), fit: BoxFit.cover)
+                else
+                  const ColoredBox(
+                    color: Color(0xFFF4F4F5),
+                    child: Center(child: Icon(Icons.image_outlined, color: Color(0xFF71717A))),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    color: Colors.black54,
+                    child: Text(
+                      tagTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 10),
+                    ),
+                  ),
+                ),
+                if (_multiSelectMode)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Icon(
+                      selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                      color: selected ? Colors.white : Colors.white70,
+                      size: 20,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildArchiveTree(List<PhotoItem> photos) {
+    final grouped = <String, List<PhotoItem>>{};
+    for (final p in photos) {
+      final folder = p.nonEmptyTags.isEmpty ? '未分类' : p.nonEmptyTags.join(' / ');
+      grouped.putIfAbsent(folder, () => []).add(p);
+    }
+    final folders = grouped.keys.toList()..sort();
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      itemCount: folders.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      itemBuilder: (context, idx) {
+        final folder = folders[idx];
+        final items = grouped[folder]!;
+        return Material(
+          color: Colors.white,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xFFE4E4E7)),
+          ),
+          child: ExpansionTile(
+            initiallyExpanded: folders.length <= 4,
+            leading: const Icon(Icons.folder_outlined, size: 20),
+            title: Text(folder, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            subtitle: Text('${items.length} 张照片', style: const TextStyle(fontSize: 11, color: Color(0xFF52525B))),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: () => _exportAndSharePhotos(items),
+                  child: const Text('导出', style: TextStyle(fontSize: 12)),
+                ),
+                const Icon(Icons.expand_more, size: 18),
+              ],
+            ),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (int i = 0; i < items.length; i++)
+                      GestureDetector(
+                        onTap: () => _showPhotoPreview(items, i),
+                        child: Container(
+                          width: 68,
+                          height: 68,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF4F4F5),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: (items[i].localPath != null && File(items[i].localPath!).existsSync())
+                              ? Image.file(File(items[i].localPath!), fit: BoxFit.cover)
+                              : const Icon(Icons.image_outlined, color: Color(0xFF71717A)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1640,7 +2664,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('标签模板', style: TextStyle(fontSize: 13, color: Color(0xFF71717A), fontWeight: FontWeight.w500)),
+            const Text('标签模板', style: TextStyle(fontSize: 13, color: Color(0xFF52525B), fontWeight: FontWeight.w500)),
             Wrap(
               spacing: 6,
               children: [
@@ -1679,7 +2703,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               children: [
                 const Text('暂无标签模板', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
-                const Text('可自由新建任意层级的标签模板，或导入已有 .json 模板', style: TextStyle(fontSize: 12, color: Color(0xFF71717A))),
+                const Text('可自由新建任意层级的标签模板，或导入已有 .json 模板', style: TextStyle(fontSize: 12, color: Color(0xFF52525B))),
                 const SizedBox(height: 14),
                 FilledButton.icon(
                   onPressed: _showCreateTemplateDialog,
@@ -1700,7 +2724,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                   child: InputChip(
                     label: Text(
                       '${entry.value.name} (${entry.value.levelCount}级)',
-                      style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF52525B)),
+                      style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0xFF3F3F46)),
                     ),
                     selected: active,
                     selectedColor: const Color(0xFF18181B),
@@ -1714,14 +2738,21 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
               }).toList(),
             ),
           ),
-          const SizedBox(height: 14),
-          if (tpl != null) ...[
+          if (tpl != null && st.activeTemplateKey != null) ...[
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => _showRenameTemplateDialog(st.activeTemplateKey!, tpl.name),
+                icon: const Icon(Icons.edit_outlined, size: 14),
+                label: const Text('重命名当前模板', style: TextStyle(fontSize: 12)),
+              ),
+            ),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
                   '树状层级配置（共 ${tpl.levelCount} 级）',
-                  style: const TextStyle(fontSize: 13, color: Color(0xFF71717A), fontWeight: FontWeight.w500),
+                  style: const TextStyle(fontSize: 13, color: Color(0xFF52525B), fontWeight: FontWeight.w500),
                 ),
                 TextButton.icon(
                   onPressed: _showAddLevelDialog,
@@ -1730,7 +2761,6 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                 ),
               ],
             ),
-            // Active tree branch path breadcrumb
             Builder(
               builder: (_) {
                 final activePath = <String>[];
@@ -1751,7 +2781,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          activePath.isEmpty ? '当前路径：未选中节点（点击下方标签切换分支）' : '当前路径：${activePath.join(' › ')}',
+                          activePath.isEmpty ? '当前路径：未选中节点（点击下方标签切换分支，长按标签可重命名）' : '当前路径：${activePath.join(' › ')}',
                           style: const TextStyle(fontSize: 12, color: Color(0xFF27272A), fontWeight: FontWeight.w500),
                         ),
                       ),
@@ -1798,14 +2828,14 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             IconButton(
                               tooltip: '重命名层级',
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF71717A)),
+                              icon: const Icon(Icons.edit_outlined, size: 17, color: Color(0xFF52525B)),
                               onPressed: () => _showRenameLevelDialog(lvl),
                             ),
                             if (tpl.levelCount > 1)
                               IconButton(
                                 tooltip: '删除层级',
                                 visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                                icon: const Icon(Icons.delete_outline, size: 17, color: Colors.redAccent),
                                 onPressed: () => _confirmDeleteLevel(lvl),
                               ),
                             TextButton(
@@ -1831,13 +2861,15 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                                     alignment: Alignment.centerLeft,
                                     child: Switch(
                                       value: levelItem.shared,
-                                      onChanged: (v) => st.toggleTemplateLevelShared(lvl, v),
+                                      onChanged: (v) => _confirmToggleLevelShared(lvl, v),
                                     ),
                                   ),
                                 ),
-                                Text(
-                                  levelItem.shared ? '跨分支通用（所有上级共用）' : '树状归属（仅属于当前上级分支）',
-                                  style: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
+                                Expanded(
+                                  child: Text(
+                                    levelItem.shared ? '跨分支通用（所有上级共用）' : '树状归属（仅属于当前上级分支）',
+                                    style: const TextStyle(fontSize: 11, color: Color(0xFF52525B)),
+                                  ),
                                 ),
                               ],
                             ),
@@ -1849,7 +2881,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                               missingParent != null
                                   ? '请先在上一级添加并选中「$missingParent」后再添加子标签'
                                   : '当前分支暂无标签，点击右上角「+ 标签」添加',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFA1A1AA)),
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF52525B)),
                             ),
                           )
                         else
@@ -1858,25 +2890,28 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             runSpacing: 8,
                             children: items.map((t) {
                               final selected = selectedVal == t;
-                              return InputChip(
-                                label: Text(
-                                  t,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: selected ? Colors.white : const Color(0xFF27272A),
+                              return GestureDetector(
+                                onLongPress: () => _showRenameTagDialog(lvl, t),
+                                child: InputChip(
+                                  label: Text(
+                                    t,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: selected ? Colors.white : const Color(0xFF18181B),
+                                    ),
                                   ),
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  selectedColor: const Color(0xFF18181B),
+                                  backgroundColor: const Color(0xFFF4F4F5),
+                                  deleteIcon: Icon(
+                                    Icons.close,
+                                    size: 15,
+                                    color: selected ? Colors.white70 : const Color(0xFF52525B),
+                                  ),
+                                  onSelected: (_) => st.selectTag(lvl, t),
+                                  onDeleted: () => _confirmDeleteTag(lvl, t),
                                 ),
-                                selected: selected,
-                                showCheckmark: false,
-                                selectedColor: const Color(0xFF18181B),
-                                backgroundColor: const Color(0xFFF4F4F5),
-                                deleteIcon: Icon(
-                                  Icons.close,
-                                  size: 15,
-                                  color: selected ? Colors.white70 : const Color(0xFF71717A),
-                                ),
-                                onSelected: (_) => st.selectTag(lvl, t),
-                                onDeleted: () => _confirmDeleteTag(lvl, t),
                               );
                             }).toList(),
                           ),
@@ -1925,7 +2960,7 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
             onTap: () => st.selectTreePath(fullPath),
             borderRadius: BorderRadius.circular(8),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(depth * 18.0 + 4, 5, 6, 5),
+              padding: EdgeInsets.fromLTRB(depth * 18.0 + 4, 6, 6, 6),
               child: Row(
                 children: [
                   Text(
@@ -1933,11 +2968,11 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                     style: TextStyle(
                       fontSize: 12,
                       fontFamily: 'monospace',
-                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFFA1A1AA),
+                      color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFF71717A),
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     decoration: BoxDecoration(
                       color: isOnSelectedBranch ? const Color(0xFF18181B) : const Color(0xFFF4F4F5),
                       borderRadius: BorderRadius.circular(6),
@@ -1947,12 +2982,12 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: isOnSelectedBranch ? FontWeight.w600 : FontWeight.normal,
-                        color: isOnSelectedBranch ? Colors.white : const Color(0xFF27272A),
+                        color: isOnSelectedBranch ? Colors.white : const Color(0xFF18181B),
                       ),
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(levelTag, style: const TextStyle(fontSize: 10, color: Color(0xFFA1A1AA))),
+                  Text(levelTag, style: const TextStyle(fontSize: 11, color: Color(0xFF71717A))),
                 ],
               ),
             ),
@@ -1999,66 +3034,71 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
     final flatPreview = '${levelNames.join('_')}_日期_序号.jpg';
     final nestedPreview = '按 ${levelNames.join('/')} 建目录，文件沿用扁平命名';
 
-    return Padding(
+    return ListView(
       padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
-          const SizedBox(height: 12),
-          Material(
-            color: Colors.white,
-            clipBehavior: Clip.antiAlias,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: const BorderSide(color: Color(0xFFE4E4E7)),
-            ),
-            child: Column(
+      children: [
+        _buildProjectContextBar(st.activeProject, trailingText: '共 ${photos.length} 张'),
+        const SizedBox(height: 12),
+        Material(
+          color: Colors.white,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFE4E4E7)),
+          ),
+          child: Column(
+            children: [
+              RadioListTile<bool>(
+                value: true,
+                groupValue: _nestedExport,
+                title: const Text('层级目录压缩包 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: Text(nestedPreview, style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
+                onChanged: (v) => setState(() => _nestedExport = v ?? true),
+              ),
+              const Divider(height: 1),
+              RadioListTile<bool>(
+                value: false,
+                groupValue: _nestedExport,
+                title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: Text(flatPreview, style: const TextStyle(fontSize: 12, color: Color(0xFF52525B))),
+                onChanged: (v) => setState(() => _nestedExport = v ?? false),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_exportStatus != null) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
               children: [
-                RadioListTile<bool>(
-                  value: true,
-                  groupValue: _nestedExport,
-                  title: const Text('层级目录压缩包 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: Text(nestedPreview, style: const TextStyle(fontSize: 11)),
-                  onChanged: (v) => setState(() => _nestedExport = v ?? true),
-                ),
-                const Divider(height: 1),
-                RadioListTile<bool>(
-                  value: false,
-                  groupValue: _nestedExport,
-                  title: const Text('扁平标签命名', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: Text(flatPreview, style: const TextStyle(fontSize: 11)),
-                  onChanged: (v) => setState(() => _nestedExport = v ?? false),
-                ),
+                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 10),
+                Expanded(child: Text(_exportStatus!, style: const TextStyle(fontSize: 12, color: Color(0xFF3F3F46)))),
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: (_exporting || photos.isEmpty)
-                ? null
-                : () async {
-                    setState(() => _exporting = true);
-                    try {
-                      if (_pendingCrops.isNotEmpty) {
-                        await Future.wait(List<Future<void>>.from(_pendingCrops));
-                      }
-                      final zipFile = await _exportService.buildPhotoArchiveZip(
-                        projectName: st.activeProject,
-                        photos: photos,
-                        nestedFolders: _nestedExport,
-                      );
-                      await SharePlus.instance.share(
-                        ShareParams(files: [XFile(zipFile.path)], text: '${st.activeProject} 照片归档包'),
-                      );
-                    } finally {
-                      if (mounted) setState(() => _exporting = false);
-                    }
-                  },
-            child: Text(_exporting ? '正在打包...' : '导出 ${photos.length} 张归档照片 (.zip)'),
-          ),
         ],
-      ),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+          onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSharePhotos(photos),
+          child: Text(_exporting ? '正在打包...' : '导出 ${photos.length} 张归档照片 (.zip)'),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+          onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSendViaLan(photos),
+          icon: const Icon(Icons.wifi_tethering_rounded, size: 18),
+          label: const Text('打包并通过局域网发送至电脑'),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 46)),
+          onPressed: (_exporting || photos.isEmpty) ? null : () => _exportAndSaveToFileManager(photos),
+          icon: const Icon(Icons.folder_copy_outlined, size: 18),
+          label: const Text('打包并存入文件管理'),
+        ),
+      ],
     );
   }
 }
@@ -2074,18 +3114,15 @@ class _CropFrameOverlayPainter extends CustomPainter {
     final holePath = Path()..addRect(cropRect);
     final veilPath = Path.combine(PathOperation.difference, fullPath, holePath);
 
-    // Subtle translucent dim outside crop frame (keeps live preview visible, no solid black bars)
-    final veilPaint = Paint()..color = Colors.black.withOpacity(0.42);
+    final veilPaint = Paint()..color = Colors.black.withValues(alpha: 0.42);
     canvas.drawPath(veilPath, veilPaint);
 
-    // Thin frame hairline
     final borderPaint = Paint()
-      ..color = Colors.white.withOpacity(0.45)
+      ..color = Colors.white.withValues(alpha: 0.45)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0;
     canvas.drawRect(cropRect, borderPaint);
 
-    // Crisp corner brackets
     final cornerPaint = Paint()
       ..color = Colors.white
       ..style = PaintingStyle.stroke
@@ -2097,16 +3134,12 @@ class _CropFrameOverlayPainter extends CustomPainter {
     final r = cropRect.right;
     final b = cropRect.bottom;
 
-    // Top-left
     canvas.drawLine(Offset(l, t + len), Offset(l, t), cornerPaint);
     canvas.drawLine(Offset(l, t), Offset(l + len, t), cornerPaint);
-    // Top-right
     canvas.drawLine(Offset(r - len, t), Offset(r, t), cornerPaint);
     canvas.drawLine(Offset(r, t), Offset(r, t + len), cornerPaint);
-    // Bottom-left
     canvas.drawLine(Offset(l, b - len), Offset(l, b), cornerPaint);
     canvas.drawLine(Offset(l, b), Offset(l + len, b), cornerPaint);
-    // Bottom-right
     canvas.drawLine(Offset(r - len, b), Offset(r, b), cornerPaint);
     canvas.drawLine(Offset(r, b), Offset(r, b - len), cornerPaint);
   }
@@ -2123,7 +3156,7 @@ class _GridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = Colors.white.withOpacity(0.30)
+      ..color = Colors.white.withValues(alpha: 0.30)
       ..strokeWidth = 0.8;
 
     final dx = rect.width / 3;

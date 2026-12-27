@@ -6,16 +6,28 @@ import '../models/models.dart';
 
 class AppState extends ChangeNotifier {
   static const _storageKey = 'fieldkit_state_v2';
+  static const String appVersion = '0.1.3';
+
+  bool isLoaded = false;
+  String? lastPersistenceError;
 
   String activeProject = '默认项目';
   List<String> projects = ['默认项目'];
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
+
+  // User-configurable settings
+  String deviceName = 'Android 现场端';
+  int lanDefaultPort = 8765;
+  int photoJpegQuality = 85;
+  bool watermarkShowTime = true;
+  String watermarkCustomText = '';
 
   // Tool 1: Photo Archiving & True Tree N-Level Tag Templates (isolated per project)
   int _idCounter = 0;
   final Map<String, ProjectTagData> _projectTagData = {
     '默认项目': ProjectTagData.initial(),
   };
+  final Map<String, int> _projectPhotoSeq = {};
 
   ProjectTagData _tagDataFor(String projectName) =>
       _projectTagData.putIfAbsent(projectName, ProjectTagData.initial);
@@ -41,6 +53,22 @@ class AppState extends ChangeNotifier {
   int tagTemplateCountForProject(String projectName) =>
       _projectTagData[projectName]?.tagTemplates.length ?? 1;
 
+  /// Returns names of removed projects that still have photos, files, or tag templates preserved.
+  List<String> get archivedProjectNames {
+    final activeSet = projects.toSet();
+    final archived = <String>{};
+    for (final p in photos) {
+      if (p.project.isNotEmpty && !activeSet.contains(p.project)) archived.add(p.project);
+    }
+    for (final f in files) {
+      if (f.project.isNotEmpty && !f.isGlobal && !activeSet.contains(f.project)) archived.add(f.project);
+    }
+    for (final k in _projectTagData.keys) {
+      if (k.isNotEmpty && !activeSet.contains(k)) archived.add(k);
+    }
+    return archived.toList()..sort();
+  }
+
   bool watermarkEnabled = true;
   bool gridEnabled = false;
   String cameraAspectRatio = 'full'; // 'full' | '4:3' | '16:9' | '1:1'
@@ -53,12 +81,15 @@ class AppState extends ChangeNotifier {
   List<LanDevice> lanDevices = [];
   int activeLanDeviceIndex = 0;
   List<LanTransferItem> lanItems = [];
+  Set<String> savedLanItemIds = {};
 
   // Tool 4: File & Git-like Version Management
   List<ManagedFile> files = [];
 
   LanDevice? get activeLanDevice =>
       lanDevices.isNotEmpty ? lanDevices[activeLanDeviceIndex.clamp(0, lanDevices.length - 1)] : null;
+
+  bool isLanItemSaved(String itemId) => savedLanItemIds.contains(itemId);
 
   String _nowStamp() {
     final now = DateTime.now();
@@ -77,108 +108,35 @@ class AppState extends ChangeNotifier {
     return candidate;
   }
 
+  int _nextPhotoSeqFor(String projectName) {
+    int maxSeq = _projectPhotoSeq[projectName] ?? 0;
+    int count = 0;
+    for (final p in photos) {
+      if (p.project == projectName) {
+        count++;
+        if ((p.seqNo ?? 0) > maxSeq) maxSeq = p.seqNo!;
+      }
+    }
+    final next = (maxSeq > count ? maxSeq : count) + 1;
+    _projectPhotoSeq[projectName] = next;
+    return next;
+  }
+
   void _syncSelectedTagsWithCurrentTemplate({bool autoPickFirst = false}) {
     _activeTagData.syncSelectedTags(autoPickFirst: autoPickFirst);
   }
 
-  Future<void> load() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_storageKey);
-      if (raw == null || raw.isEmpty) return;
-      final data = jsonDecode(raw) as Map<String, dynamic>;
-
-      if (data['projects'] is List) {
-        final list = (data['projects'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-        if (list.isNotEmpty) projects = list;
-      }
-      if (data['activeProject'] is String && projects.contains(data['activeProject'])) {
-        activeProject = data['activeProject'] as String;
-      } else {
-        activeProject = projects.first;
-      }
-
-      if (data['toolOrder'] is List) {
-        final list = (data['toolOrder'] as List).map((e) => e.toString()).toList();
-        if (list.length == 4) toolOrder = list;
-      }
-
-      if (data['projectTagData'] is Map) {
-        _projectTagData.clear();
-        final rawMap = Map<String, dynamic>.from(data['projectTagData'] as Map);
-        for (final entry in rawMap.entries) {
-          final projectKey = entry.key.trim();
-          if (projectKey.isEmpty || entry.value is! Map) continue;
-          _projectTagData[projectKey] = ProjectTagData.fromJson(
-            Map<String, dynamic>.from(entry.value as Map),
-          );
-        }
-      } else {
-        _projectTagData.clear();
-        final hasLegacyTags = data.containsKey('tagTemplates') ||
-            data.containsKey('activeTemplateKey') ||
-            data.containsKey('selectedTags');
-        if (hasLegacyTags) {
-          final legacy = ProjectTagData.fromJson(data);
-          for (final p in projects) {
-            _projectTagData[p] = legacy.deepCopy(preserveSelection: p == activeProject)
-              ..syncSelectedTags();
-          }
-        }
-      }
-      for (final p in projects) {
-        _tagDataFor(p);
-      }
-      _syncSelectedTagsWithCurrentTemplate();
-
-      if (data['watermarkEnabled'] is bool) watermarkEnabled = data['watermarkEnabled'] as bool;
-      if (data['gridEnabled'] is bool) gridEnabled = data['gridEnabled'] as bool;
-      if (data['cameraAspectRatio'] is String) {
-        final r = data['cameraAspectRatio'] as String;
-        if (const ['full', '4:3', '16:9', '1:1'].contains(r)) {
-          cameraAspectRatio = r;
-        }
-      }
-
-      if (data['notes'] is List) {
-        notes = (data['notes'] as List).map((e) => NoteItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-      }
-      if (data['files'] is List) {
-        files = (data['files'] as List).map((e) => ManagedFile.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-      }
-      if (data['photos'] is List) {
-        photos = (data['photos'] as List).map((e) {
-          final item = PhotoItem.fromJson(Map<String, dynamic>.from(e as Map));
-          return item.project.trim().isEmpty ? item.copyWith(project: projects.first) : item;
-        }).toList();
-      }
-      if (data['lanDevices'] is List) {
-        lanDevices = (data['lanDevices'] as List)
-            .map((e) => LanDevice.fromJson(Map<String, dynamic>.from(e as Map)))
-            .where((d) => d.ip.isNotEmpty)
-            .toList();
-      }
-      if (data['activeLanDeviceIndex'] is num) {
-        activeLanDeviceIndex = (data['activeLanDeviceIndex'] as num).toInt();
-        if (lanDevices.isEmpty) {
-          activeLanDeviceIndex = 0;
-        } else {
-          activeLanDeviceIndex = activeLanDeviceIndex.clamp(0, lanDevices.length - 1);
-        }
-      }
-
-      notifyListeners();
-    } catch (_) {}
-  }
-
-  Future<void> save() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final payload = jsonEncode({
+  Map<String, dynamic> _toPayloadMap() => {
         'activeProject': activeProject,
         'projects': projects,
         'toolOrder': toolOrder,
+        'deviceName': deviceName,
+        'lanDefaultPort': lanDefaultPort,
+        'photoJpegQuality': photoJpegQuality,
+        'watermarkShowTime': watermarkShowTime,
+        'watermarkCustomText': watermarkCustomText,
         'projectTagData': _projectTagData.map((k, v) => MapEntry(k, v.toJson())),
+        'projectPhotoSeq': _projectPhotoSeq,
         'watermarkEnabled': watermarkEnabled,
         'gridEnabled': gridEnabled,
         'cameraAspectRatio': cameraAspectRatio,
@@ -187,9 +145,198 @@ class AppState extends ChangeNotifier {
         'photos': photos.map((p) => p.toJson()).toList(),
         'lanDevices': lanDevices.map((d) => d.toJson()).toList(),
         'activeLanDeviceIndex': activeLanDeviceIndex,
-      });
+        'savedLanItemIds': savedLanItemIds.toList(),
+      };
+
+  void _applyPayloadMap(Map<String, dynamic> data) {
+    if (data['projects'] is List) {
+      final list = (data['projects'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      if (list.isNotEmpty) projects = list;
+    }
+    if (data['activeProject'] is String && projects.contains(data['activeProject'])) {
+      activeProject = data['activeProject'] as String;
+    } else {
+      activeProject = projects.first;
+    }
+
+    if (data['toolOrder'] is List) {
+      final list = (data['toolOrder'] as List).map((e) => e.toString()).toList();
+      if (list.length == 4) toolOrder = list;
+    }
+
+    if (data['deviceName'] is String && (data['deviceName'] as String).trim().isNotEmpty) {
+      deviceName = (data['deviceName'] as String).trim();
+    }
+    if (data['lanDefaultPort'] is num) {
+      final p = (data['lanDefaultPort'] as num).toInt();
+      if (p > 0 && p <= 65535) lanDefaultPort = p;
+    }
+    if (data['photoJpegQuality'] is num) {
+      photoJpegQuality = (data['photoJpegQuality'] as num).toInt().clamp(60, 100);
+    }
+    if (data['watermarkShowTime'] is bool) {
+      watermarkShowTime = data['watermarkShowTime'] as bool;
+    }
+    if (data['watermarkCustomText'] is String) {
+      watermarkCustomText = data['watermarkCustomText'] as String;
+    }
+
+    if (data['projectTagData'] is Map) {
+      _projectTagData.clear();
+      final rawMap = Map<String, dynamic>.from(data['projectTagData'] as Map);
+      for (final entry in rawMap.entries) {
+        final projectKey = entry.key.trim();
+        if (projectKey.isEmpty || entry.value is! Map) continue;
+        _projectTagData[projectKey] = ProjectTagData.fromJson(
+          Map<String, dynamic>.from(entry.value as Map),
+        );
+      }
+    } else {
+      _projectTagData.clear();
+      final hasLegacyTags = data.containsKey('tagTemplates') ||
+          data.containsKey('activeTemplateKey') ||
+          data.containsKey('selectedTags');
+      if (hasLegacyTags) {
+        final legacy = ProjectTagData.fromJson(data);
+        for (final p in projects) {
+          _projectTagData[p] = legacy.deepCopy(preserveSelection: p == activeProject)..syncSelectedTags();
+        }
+      }
+    }
+    for (final p in projects) {
+      _tagDataFor(p);
+    }
+    _syncSelectedTagsWithCurrentTemplate();
+
+    _projectPhotoSeq.clear();
+    if (data['projectPhotoSeq'] is Map) {
+      final rawSeq = Map<String, dynamic>.from(data['projectPhotoSeq'] as Map);
+      for (final entry in rawSeq.entries) {
+        final v = (entry.value as num?)?.toInt();
+        if (v != null && v > 0) _projectPhotoSeq[entry.key] = v;
+      }
+    }
+
+    if (data['watermarkEnabled'] is bool) watermarkEnabled = data['watermarkEnabled'] as bool;
+    if (data['gridEnabled'] is bool) gridEnabled = data['gridEnabled'] as bool;
+    if (data['cameraAspectRatio'] is String) {
+      final r = data['cameraAspectRatio'] as String;
+      if (const ['full', '4:3', '16:9', '1:1'].contains(r)) {
+        cameraAspectRatio = r;
+      }
+    }
+
+    if (data['notes'] is List) {
+      notes = (data['notes'] as List).map((e) => NoteItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    }
+    if (data['files'] is List) {
+      files = (data['files'] as List).map((e) => ManagedFile.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    }
+    if (data['photos'] is List) {
+      photos = (data['photos'] as List).map((e) {
+        final item = PhotoItem.fromJson(Map<String, dynamic>.from(e as Map));
+        return item.project.trim().isEmpty ? item.copyWith(project: projects.first) : item;
+      }).toList();
+    }
+    if (data['lanDevices'] is List) {
+      lanDevices = (data['lanDevices'] as List)
+          .map((e) => LanDevice.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((d) => d.ip.isNotEmpty)
+          .toList();
+    }
+    if (data['activeLanDeviceIndex'] is num) {
+      activeLanDeviceIndex = (data['activeLanDeviceIndex'] as num).toInt();
+      if (lanDevices.isEmpty) {
+        activeLanDeviceIndex = 0;
+      } else {
+        activeLanDeviceIndex = activeLanDeviceIndex.clamp(0, lanDevices.length - 1);
+      }
+    }
+    savedLanItemIds = (data['savedLanItemIds'] is List)
+        ? (data['savedLanItemIds'] as List).map((e) => e.toString()).toSet()
+        : <String>{};
+  }
+
+  Future<void> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_storageKey);
+      if (raw != null && raw.isNotEmpty) {
+        final data = jsonDecode(raw) as Map<String, dynamic>;
+        _applyPayloadMap(data);
+      }
+      lastPersistenceError = null;
+    } catch (e) {
+      lastPersistenceError = '读取本地配置失败：$e';
+      debugPrint('AppState.load error: $e');
+    } finally {
+      isLoaded = true;
+      notifyListeners();
+    }
+  }
+
+  Future<void> save() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = jsonEncode(_toPayloadMap());
       await prefs.setString(_storageKey, payload);
-    } catch (_) {}
+      lastPersistenceError = null;
+    } catch (e) {
+      lastPersistenceError = '保存本地数据失败：$e';
+      debugPrint('AppState.save error: $e');
+      notifyListeners();
+    }
+  }
+
+  String exportFullBackupJson() => const JsonEncoder.withIndent('  ').convert({
+        'format': 'fieldkit_backup_v1',
+        'exportedAt': DateTime.now().toIso8601String(),
+        'appVersion': appVersion,
+        'state': _toPayloadMap(),
+      });
+
+  void importFullBackupJson(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map) {
+      throw const FormatException('备份文件不是有效的 JSON 对象');
+    }
+    final map = Map<String, dynamic>.from(decoded);
+    final stateMap = map['state'] is Map
+        ? Map<String, dynamic>.from(map['state'] as Map)
+        : (map.containsKey('projects') ? map : null);
+    if (stateMap == null) {
+      throw const FormatException('未识别的 FieldKit 备份格式');
+    }
+    _applyPayloadMap(stateMap);
+    notifyListeners();
+    save();
+  }
+
+  // --- Settings Actions ---
+  void updateSettings({
+    String? deviceName,
+    int? lanDefaultPort,
+    int? photoJpegQuality,
+    bool? watermarkShowTime,
+    String? watermarkCustomText,
+  }) {
+    if (deviceName != null && deviceName.trim().isNotEmpty) {
+      this.deviceName = deviceName.trim();
+    }
+    if (lanDefaultPort != null && lanDefaultPort > 0 && lanDefaultPort <= 65535) {
+      this.lanDefaultPort = lanDefaultPort;
+    }
+    if (photoJpegQuality != null) {
+      this.photoJpegQuality = photoJpegQuality.clamp(60, 100);
+    }
+    if (watermarkShowTime != null) {
+      this.watermarkShowTime = watermarkShowTime;
+    }
+    if (watermarkCustomText != null) {
+      this.watermarkCustomText = watermarkCustomText.trim();
+    }
+    notifyListeners();
+    save();
   }
 
   // --- Project Actions ---
@@ -226,8 +373,15 @@ class AppState extends ChangeNotifier {
     if (movedTags != null) {
       _projectTagData[clean] = movedTags;
     }
+    final movedSeq = _projectPhotoSeq.remove(oldName);
+    if (movedSeq != null) {
+      _projectPhotoSeq[clean] = movedSeq;
+    }
     for (final f in files) {
       if (f.project == oldName) f.project = clean;
+    }
+    for (final n in notes) {
+      if (n.project == oldName) n.project = clean;
     }
     for (int i = 0; i < photos.length; i++) {
       if (photos[i].project == oldName) {
@@ -241,10 +395,13 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  bool deleteProject(String name) {
+  bool deleteProject(String name, {bool deleteData = false}) {
     if (projects.length <= 1) return false;
     final removed = projects.remove(name);
     if (!removed) return false;
+    if (deleteData) {
+      purgeArchivedProjectData(name, notify: false);
+    }
     if (activeProject == name) {
       activeProject = projects.first;
     }
@@ -253,6 +410,53 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     save();
     return true;
+  }
+
+  /// Restores a previously removed project whose archived data still exists.
+  void restoreArchivedProject(String name) {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    if (!projects.contains(clean)) {
+      projects.add(clean);
+    }
+    activeProject = clean;
+    _tagDataFor(clean);
+    _syncSelectedTagsWithCurrentTemplate();
+    notifyListeners();
+    save();
+  }
+
+  /// Permanently removes archived photos, files, and tag templates for a removed project.
+  void purgeArchivedProjectData(String name, {bool notify = true}) {
+    final toRemovePhotos = photos.where((p) => p.project == name).toList();
+    for (final p in toRemovePhotos) {
+      _deleteLocalFileIfExists(p.localPath);
+    }
+    photos.removeWhere((p) => p.project == name);
+
+    final toRemoveFiles = files.where((f) => f.project == name && !f.isGlobal).toList();
+    for (final f in toRemoveFiles) {
+      for (final v in f.versions) {
+        _deleteLocalFileIfExists(v.localPath);
+      }
+    }
+    files.removeWhere((f) => f.project == name && !f.isGlobal);
+
+    _projectTagData.remove(name);
+    _projectPhotoSeq.remove(name);
+
+    if (notify) {
+      notifyListeners();
+      save();
+    }
+  }
+
+  void _deleteLocalFileIfExists(String? path) {
+    if (path == null || path.isEmpty) return;
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
   }
 
   void reorderTools(int oldIndex, int newIndex) {
@@ -363,6 +567,32 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  /// Batch-adds multiple tag values (e.g., split by commas or newlines) at [level].
+  int addTagValuesBatch(int level, List<String> rawValues) {
+    final cleanList = rawValues.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (cleanList.isEmpty) return 0;
+    int added = 0;
+    for (final v in cleanList) {
+      if (addTagValue(level, v)) added++;
+    }
+    return added;
+  }
+
+  bool renameTagValue(int level, String oldValue, String newValue) {
+    final tpl = currentTags;
+    final cleanNew = newValue.trim();
+    if (tpl == null || cleanNew.isEmpty || cleanNew == oldValue) return false;
+    _syncSelectedTagsWithCurrentTemplate();
+    final ok = tpl.renameTagValue(level, selectedTags, oldValue, cleanNew);
+    if (!ok) return false;
+    if (level < selectedTags.length && selectedTags[level] == oldValue) {
+      selectedTags[level] = cleanNew;
+    }
     notifyListeners();
     save();
     return true;
@@ -516,6 +746,16 @@ class AppState extends ChangeNotifier {
     save();
   }
 
+  bool renameTagTemplate(String key, String newName) {
+    final clean = newName.trim();
+    final tpl = tagTemplates[key];
+    if (tpl == null || clean.isEmpty || clean == tpl.name) return false;
+    tpl.name = clean;
+    notifyListeners();
+    save();
+    return true;
+  }
+
   void deleteTagTemplate(String key) {
     if (!tagTemplates.containsKey(key)) return;
     tagTemplates.remove(key);
@@ -555,24 +795,34 @@ class AppState extends ChangeNotifier {
     return tpl.name;
   }
 
-  void addPhoto({String? localPath}) {
+  PhotoItem addPhoto({String? localPath, List<String>? tagsOverride}) {
     final now = DateTime.now();
     final dateCompact =
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
     final hhmm = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    photos.insert(
-      0,
-      PhotoItem(
-        id: 'p-${now.millisecondsSinceEpoch}-${++_idCounter}',
-        project: activeProject,
-        tags: List<String>.from(selectedTags),
-        timestamp: hhmm,
-        dateCompact: dateCompact,
-        localPath: localPath,
-      ),
+    final seqNo = _nextPhotoSeqFor(activeProject);
+    final item = PhotoItem(
+      id: 'p-${now.millisecondsSinceEpoch}-${++_idCounter}',
+      project: activeProject,
+      tags: List<String>.from(tagsOverride ?? selectedTags),
+      timestamp: hhmm,
+      dateCompact: dateCompact,
+      localPath: localPath,
+      seqNo: seqNo,
     );
+    photos.insert(0, item);
     notifyListeners();
     save();
+    return item;
+  }
+
+  bool updatePhotoTags(String photoId, List<String> newTags) {
+    final idx = photos.indexWhere((p) => p.id == photoId);
+    if (idx < 0) return false;
+    photos[idx] = photos[idx].copyWith(tags: newTags);
+    notifyListeners();
+    save();
+    return true;
   }
 
   void deletePhoto(String id) {
@@ -580,48 +830,95 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return;
     final path = photos[idx].localPath;
     photos.removeAt(idx);
-    if (path != null && path.isNotEmpty) {
-      try {
-        final f = File(path);
-        if (f.existsSync()) f.deleteSync();
-      } catch (_) {}
+    _deleteLocalFileIfExists(path);
+    notifyListeners();
+    save();
+  }
+
+  void deletePhotos(Iterable<String> ids) {
+    final idSet = ids.toSet();
+    if (idSet.isEmpty) return;
+    final removed = photos.where((p) => idSet.contains(p.id)).toList();
+    if (removed.isEmpty) return;
+    photos.removeWhere((p) => idSet.contains(p.id));
+    for (final p in removed) {
+      _deleteLocalFileIfExists(p.localPath);
     }
     notifyListeners();
     save();
   }
 
   // --- Notes Actions ---
-  void addNote({required String title, required String body, bool isTodo = false}) {
-    notes.insert(
-      0,
-      NoteItem(
-        id: 'n-${DateTime.now().millisecondsSinceEpoch}',
-        title: title.trim(),
-        body: body.trim(),
-        isTodo: isTodo,
-        updatedAt: _nowStamp(),
-      ),
+  NoteItem addNote({
+    required String title,
+    required String body,
+    bool isTodo = false,
+    String? project,
+  }) {
+    final item = NoteItem(
+      id: 'n-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+      title: title.trim(),
+      body: body.trim(),
+      isTodo: isTodo,
+      updatedAt: _nowStamp(),
+      project: project ?? activeProject,
     );
+    notes.insert(0, item);
     notifyListeners();
     save();
+    return item;
+  }
+
+  bool updateNote(
+    String id, {
+    required String title,
+    required String body,
+    required bool isTodo,
+    String? project,
+  }) {
+    final idx = notes.indexWhere((e) => e.id == id);
+    if (idx < 0) return false;
+    final n = notes[idx];
+    n.title = title.trim().isEmpty ? '现场速记' : title.trim();
+    n.body = body.trim();
+    n.isTodo = isTodo;
+    if (!isTodo) n.done = false;
+    if (project != null) n.project = project;
+    n.updatedAt = _nowStamp();
+    notifyListeners();
+    save();
+    return true;
   }
 
   void toggleNoteDone(String id) {
-    final n = notes.firstWhere((e) => e.id == id);
-    n.done = !n.done;
+    final idx = notes.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    notes[idx].done = !notes[idx].done;
     notifyListeners();
     save();
   }
 
   void toggleNotePin(String id) {
-    final n = notes.firstWhere((e) => e.id == id);
-    n.pinned = !n.pinned;
+    final idx = notes.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    notes[idx].pinned = !notes[idx].pinned;
     notifyListeners();
     save();
   }
 
-  void deleteNote(String id) {
-    notes.removeWhere((e) => e.id == id);
+  NoteItem? deleteNote(String id) {
+    final idx = notes.indexWhere((e) => e.id == id);
+    if (idx < 0) return null;
+    final removed = notes.removeAt(idx);
+    notifyListeners();
+    save();
+    return removed;
+  }
+
+  void restoreNote(NoteItem note, {int index = 0}) {
+    if (notes.any((e) => e.id == note.id)) return;
+    final safeIdx = index.clamp(0, notes.length);
+    notes.insert(safeIdx, note);
     notifyListeners();
     save();
   }
@@ -665,7 +962,37 @@ class AppState extends ChangeNotifier {
     save();
   }
 
+  void setLanItems(List<LanTransferItem> items) {
+    for (final it in items) {
+      if (savedLanItemIds.contains(it.id)) {
+        it.savedToFiles = true;
+      }
+    }
+    lanItems = items;
+    notifyListeners();
+  }
+
+  void prependLanItem(LanTransferItem item) {
+    if (lanItems.any((e) => e.id == item.id)) return;
+    if (savedLanItemIds.contains(item.id)) {
+      item.savedToFiles = true;
+    }
+    lanItems.insert(0, item);
+    notifyListeners();
+  }
+
+  void removeLanItem(String itemId) {
+    lanItems.removeWhere((e) => e.id == itemId);
+    notifyListeners();
+  }
+
   // --- File & Git Version Actions ---
+  static String _extractExt(String name) {
+    final parts = name.split('.');
+    final ext = parts.length > 1 ? parts.last.toUpperCase() : 'FILE';
+    return ext.length > 4 ? ext.substring(0, 4) : ext;
+  }
+
   ManagedFile addManagedFile({
     required String name,
     required String project,
@@ -675,14 +1002,12 @@ class AppState extends ChangeNotifier {
     String note = '初始版本',
     String? localPath,
   }) {
-    final parts = name.split('.');
-    final ext = parts.length > 1 ? parts.last.toUpperCase() : 'FILE';
     final item = ManagedFile(
-      id: 'f-${DateTime.now().millisecondsSinceEpoch}',
+      id: 'f-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
       project: project,
       isGlobal: isGlobal,
       name: name,
-      ext: ext.length > 4 ? ext.substring(0, 4) : ext,
+      ext: _extractExt(name),
       currentVersion: version,
       versions: [
         FileVersion(ver: version, time: _nowStamp(), size: size, note: note, localPath: localPath),
@@ -694,36 +1019,116 @@ class AppState extends ChangeNotifier {
     return item;
   }
 
-  void commitNewVersion(String fileId, {required String ver, required String note, String size = '150 KB', String? localPath}) {
-    final f = files.firstWhere((e) => e.id == fileId);
+  ManagedFile? findManagedFileByName(String fileName, {String? project, bool? isGlobal}) {
+    for (final f in files) {
+      if (f.name != fileName) continue;
+      if (isGlobal == true && f.isGlobal) return f;
+      if (project != null && f.project == project) return f;
+    }
+    return null;
+  }
+
+  String suggestNextVersion(ManagedFile file) {
+    int minor = file.versions.length;
+    String candidate = 'v1.$minor';
+    while (file.hasVersion(candidate)) {
+      minor++;
+      candidate = 'v1.$minor';
+    }
+    return candidate;
+  }
+
+  bool commitNewVersion(
+    String fileId, {
+    required String ver,
+    required String note,
+    String size = '未知',
+    String? localPath,
+  }) {
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return false;
+    final f = files[idx];
+    final cleanVer = ver.trim();
+    if (cleanVer.isEmpty || f.hasVersion(cleanVer)) return false;
     f.versions.insert(
       0,
-      FileVersion(ver: ver, time: _nowStamp(), size: size, note: note, localPath: localPath),
+      FileVersion(ver: cleanVer, time: _nowStamp(), size: size, note: note, localPath: localPath),
     );
-    f.currentVersion = ver;
+    f.currentVersion = cleanVer;
     notifyListeners();
     save();
+    return true;
+  }
+
+  bool updateManagedFile(
+    String fileId, {
+    String? name,
+    String? project,
+    bool? isGlobal,
+  }) {
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return false;
+    final f = files[idx];
+    if (name != null && name.trim().isNotEmpty) {
+      f.name = name.trim();
+      f.ext = _extractExt(f.name);
+    }
+    if (project != null && project.trim().isNotEmpty) {
+      f.project = project.trim();
+    }
+    if (isGlobal != null) {
+      f.isGlobal = isGlobal;
+    }
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  bool updateFileVersionNote(String fileId, String ver, String newNote) {
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return false;
+    final f = files[idx];
+    for (final v in f.versions) {
+      if (v.ver == ver) {
+        v.note = newNote.trim().isEmpty ? '更新版本' : newNote.trim();
+        notifyListeners();
+        save();
+        return true;
+      }
+    }
+    return false;
   }
 
   void checkoutVersion(String fileId, String ver) {
-    final f = files.firstWhere((e) => e.id == fileId);
-    f.currentVersion = ver;
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return;
+    files[idx].currentVersion = ver;
     notifyListeners();
     save();
   }
 
   void toggleFileGlobal(String fileId) {
-    final f = files.firstWhere((e) => e.id == fileId);
-    f.isGlobal = !f.isGlobal;
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return;
+    files[idx].isGlobal = !files[idx].isGlobal;
     notifyListeners();
     save();
   }
 
   void deleteFileVersion(String fileId, String ver) {
-    final f = files.firstWhere((e) => e.id == fileId);
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return;
+    final f = files[idx];
     if (f.versions.length <= 1) return;
+    final removed = f.versions.where((v) => v.ver == ver).toList();
     f.versions.removeWhere((v) => v.ver == ver);
-    if (f.currentVersion == ver) {
+    for (final v in removed) {
+      if (v.localPath != null &&
+          !f.versions.any((other) => other.localPath == v.localPath)) {
+        _deleteManagedLocalFile(v.localPath);
+      }
+    }
+    if (f.currentVersion == ver && f.versions.isNotEmpty) {
       f.currentVersion = f.versions.first.ver;
     }
     notifyListeners();
@@ -731,33 +1136,62 @@ class AppState extends ChangeNotifier {
   }
 
   void deleteManagedFile(String fileId) {
-    files.removeWhere((e) => e.id == fileId);
+    final idx = files.indexWhere((e) => e.id == fileId);
+    if (idx < 0) return;
+    final f = files.removeAt(idx);
+    for (final v in f.versions) {
+      _deleteManagedLocalFile(v.localPath);
+    }
     notifyListeners();
     save();
   }
 
-  void saveLanFileToManager(LanTransferItem item) {
+  void _deleteManagedLocalFile(String? path) {
+    if (path == null || path.isEmpty) return;
+    // Only delete copies stored inside our managed app subdirectories so user files elsewhere are untouched
+    if (path.contains('fieldkit_files') || path.contains('fieldkit_lan_downloads')) {
+      _deleteLocalFileIfExists(path);
+    }
+  }
+
+  void saveLanFileToManager(
+    LanTransferItem item, {
+    String? localPath,
+    String? sizeText,
+    String? targetProject,
+  }) {
     final fileName = item.fileName ?? '未命名文件';
-    final existingIdx = files.indexWhere((f) => f.name == fileName);
+    final resolvedProject = (targetProject != null && targetProject.trim().isNotEmpty)
+        ? targetProject.trim()
+        : ((item.project != null && item.project!.trim().isNotEmpty) ? item.project!.trim() : activeProject);
+    final resolvedSize = sizeText ?? item.sizeText ?? '未知';
+
+    final existingIdx = files.indexWhere((f) => f.name == fileName && f.project == resolvedProject);
     if (existingIdx >= 0) {
       final f = files[existingIdx];
-      final nextVer = 'v1.${f.versions.length}';
+      final preferredVer = (item.version != null && item.version!.trim().isNotEmpty && !f.hasVersion(item.version!.trim()))
+          ? item.version!.trim()
+          : suggestNextVersion(f);
       commitNewVersion(
         f.id,
-        ver: nextVer,
+        ver: preferredVer,
         note: '局域网接收自 ${item.sender}',
-        size: item.sizeText ?? '未知',
+        size: resolvedSize,
+        localPath: localPath,
       );
     } else {
       addManagedFile(
         name: fileName,
-        project: (item.project != null && item.project!.isNotEmpty) ? item.project! : activeProject,
-        version: (item.version != null && item.version!.isNotEmpty) ? item.version! : 'v1.0',
-        size: item.sizeText ?? '未知',
+        project: resolvedProject,
+        version: (item.version != null && item.version!.trim().isNotEmpty) ? item.version!.trim() : 'v1.0',
+        size: resolvedSize,
         note: '局域网接收自 ${item.sender}',
+        localPath: localPath,
       );
     }
     item.savedToFiles = true;
+    savedLanItemIds.add(item.id);
     notifyListeners();
+    save();
   }
 }

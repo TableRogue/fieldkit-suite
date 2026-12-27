@@ -588,14 +588,42 @@ class LanService {
     required String sender,
     String project = '',
     String version = '',
+    String? fileNameOverride,
+    void Function(int sent, int total)? onProgress,
   }) async {
+    final totalBytes = await file.length();
+    final filename = (fileNameOverride != null && fileNameOverride.trim().isNotEmpty)
+        ? fileNameOverride.trim()
+        : file.path.split(Platform.pathSeparator).last;
+
+    int sentBytes = 0;
+    final rawStream = file.openRead();
+    final countingStream = http.ByteStream(
+      rawStream.transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (chunk, sink) {
+            sentBytes += chunk.length;
+            onProgress?.call(sentBytes.clamp(0, totalBytes), totalBytes);
+            sink.add(chunk);
+          },
+        ),
+      ),
+    );
+
     final req = http.MultipartRequest('POST', Uri.parse('${device.baseUrl}/api/upload'))
       ..fields['sender'] = sender
       ..fields['project'] = project
       ..fields['version'] = version
-      ..files.add(await http.MultipartFile.fromPath('file', file.path));
+      ..files.add(
+        http.MultipartFile(
+          'file',
+          countingStream,
+          totalBytes,
+          filename: filename,
+        ),
+      );
 
-    final streamed = await req.send().timeout(const Duration(seconds: 60));
+    final streamed = await req.send().timeout(const Duration(minutes: 10));
     final body = await streamed.stream.bytesToString();
     if (streamed.statusCode != 201 && streamed.statusCode != 200) {
       throw HttpException('上传失败 (${streamed.statusCode})');
@@ -603,5 +631,141 @@ class LanService {
     return LanTransferItem.fromJson(jsonDecode(body) as Map<String, dynamic>);
   }
 
+  Future<File> downloadFile(
+    LanDevice device, {
+    required String itemId,
+    required File targetFile,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final client = http.Client();
+    IOSink? sink;
+    try {
+      final req = http.Request('GET', Uri.parse(downloadUrl(device, itemId)));
+      final res = await client.send(req).timeout(const Duration(minutes: 10));
+      if (res.statusCode != 200) {
+        throw HttpException('下载失败 (${res.statusCode})');
+      }
+      final total = res.contentLength ?? -1;
+      int received = 0;
+      await targetFile.parent.create(recursive: true);
+      sink = targetFile.openWrite();
+      await for (final chunk in res.stream) {
+        sink.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      return targetFile;
+    } catch (_) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await targetFile.exists()) await targetFile.delete();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> deleteItem(LanDevice device, String itemId) async {
+    final res = await http
+        .delete(Uri.parse('${device.baseUrl}/api/items/$itemId'))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200 && res.statusCode != 204 && res.statusCode != 404) {
+      throw HttpException('删除失败 (${res.statusCode})');
+    }
+  }
+
+  /// Subscribes to the Windows LAN Hub SSE `/api/events` stream for real-time updates.
+  LanSseConnection subscribeEvents(
+    LanDevice device, {
+    required void Function() onUpdate,
+    void Function()? onConnected,
+    void Function()? onDisconnected,
+  }) {
+    final conn = LanSseConnection._(
+      device: device,
+      onUpdate: onUpdate,
+      onConnected: onConnected,
+      onDisconnected: onDisconnected,
+    );
+    conn._start();
+    return conn;
+  }
+
   String downloadUrl(LanDevice device, String itemId) => '${device.baseUrl}/api/download/$itemId';
 }
+
+class LanSseConnection {
+  final LanDevice device;
+  final void Function() onUpdate;
+  final void Function()? onConnected;
+  final void Function()? onDisconnected;
+
+  http.Client? _client;
+  StreamSubscription<String>? _sub;
+  bool _closed = false;
+
+  LanSseConnection._({
+    required this.device,
+    required this.onUpdate,
+    this.onConnected,
+    this.onDisconnected,
+  });
+
+  Future<void> _start() async {
+    final client = http.Client();
+    _client = client;
+    try {
+      final req = http.Request('GET', Uri.parse('${device.baseUrl}/api/events'))
+        ..headers['Accept'] = 'text/event-stream';
+      final res = await client.send(req).timeout(const Duration(seconds: 6));
+      if (_closed) {
+        client.close();
+        return;
+      }
+      if (res.statusCode != 200) {
+        _handleDisconnect();
+        return;
+      }
+      onConnected?.call();
+      _sub = res.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
+        (line) {
+          if (_closed) return;
+          if (line.startsWith('data:')) {
+            final payload = line.substring(5).trim();
+            if (payload == 'update') {
+              onUpdate();
+            }
+          }
+        },
+        onError: (_) => _handleDisconnect(),
+        onDone: _handleDisconnect,
+        cancelOnError: true,
+      );
+    } catch (_) {
+      _handleDisconnect();
+    }
+  }
+
+  void _handleDisconnect() {
+    if (_closed) return;
+    close(notify: false);
+    onDisconnected?.call();
+  }
+
+  void close({bool notify = false}) {
+    if (_closed) return;
+    _closed = true;
+    _sub?.cancel();
+    _sub = null;
+    _client?.close();
+    _client = null;
+    if (notify) onDisconnected?.call();
+  }
+}
+
