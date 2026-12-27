@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 
 import '../services/export_service.dart';
 import '../services/file_storage_service.dart';
+import '../services/report_generator_service.dart';
 import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
@@ -227,6 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final st = widget.appState;
     return SketchPaperBackground(
+      style: st.paperStyle,
       child: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -436,6 +438,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: const Text('从备份文件恢复', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   trailing: _importingBackup ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
                   onTap: _importingBackup ? null : _importBackup,
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+
+            // Section 3.5: Future Vision Lab
+            _sectionTitle('未来愿景实验室', SketchColors.vision),
+            _card(
+              accent: SketchColors.vision,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('素描纸底纹风格', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final style in SketchPaperStyle.values)
+                            ChoiceChip(
+                              label: Text(
+                                style.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: st.paperStyle == style ? Colors.white : SketchColors.ink,
+                                ),
+                              ),
+                              selected: st.paperStyle == style,
+                              selectedColor: SketchColors.vision,
+                              backgroundColor: SketchColors.paper,
+                              showCheckmark: false,
+                              onSelected: (_) => st.updatePaperStyle(style),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.auto_awesome_outlined, size: 20, color: SketchColors.vision),
+                  title: const Text('一键载入「智慧园区三期」示范工程', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('填充图纸点位、42U机柜、验收项、隐患单与手写签名', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  onTap: () {
+                    st.loadFutureDemoScenario();
+                    _toast('已切换至示范工程');
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.description_outlined, size: 20, color: SketchColors.inspect),
+                  title: const Text('一键生成 HTML 交付验收报告', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('单文件暖米素描本风格，含签名 SVG 可直接打印', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  onTap: () async {
+                    try {
+                      final html = ReportGeneratorService.generateDeliveryHtml(st);
+                      final f = await ReportGeneratorService.saveReportToDocuments(
+                        content: html,
+                        projectName: st.activeProject,
+                        extension: 'html',
+                      );
+                      await SharePlus.instance.share(
+                        ShareParams(files: [XFile(f.path)], text: '${st.activeProject} 交付验收报告'),
+                      );
+                    } catch (e) {
+                      _toast('生成报告失败：$e');
+                    }
+                  },
                 ),
               ],
             ),

@@ -3,6 +3,8 @@ import 'state/app_state.dart';
 import 'theme/sketch_theme.dart';
 import 'widgets/sketch_widgets.dart';
 import 'screens/home_screen.dart';
+import 'screens/dashboard_screen.dart';
+import 'screens/copilot_screen.dart';
 import 'screens/settings_screen.dart';
 
 void main() {
@@ -58,6 +60,7 @@ class _FieldKitAppState extends State<FieldKitApp> {
                 )
               : Scaffold(
                   body: SketchPaperBackground(
+                    style: appState.paperStyle,
                     child: Column(
                       children: [
                         if (appState.lastPersistenceError != null)
@@ -83,9 +86,12 @@ class _FieldKitAppState extends State<FieldKitApp> {
                             ),
                           ),
                         Expanded(
-                          child: _tabIndex == 0
-                              ? HomeScreen(appState: appState)
-                              : SettingsScreen(appState: appState),
+                          child: switch (_tabIndex) {
+                            0 => HomeScreen(appState: appState),
+                            1 => DashboardScreen(appState: appState),
+                            2 => CopilotScreen(appState: appState),
+                            _ => SettingsScreen(appState: appState),
+                          },
                         ),
                       ],
                     ),
@@ -103,6 +109,16 @@ class _FieldKitAppState extends State<FieldKitApp> {
                           icon: Icon(Icons.grid_view_outlined),
                           selectedIcon: Icon(Icons.grid_view_rounded),
                           label: '工具箱',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.insights_outlined),
+                          selectedIcon: Icon(Icons.insights_rounded),
+                          label: '作战台',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.auto_awesome_outlined),
+                          selectedIcon: Icon(Icons.auto_awesome_rounded),
+                          label: '小华助理',
                         ),
                         NavigationDestination(
                           icon: Icon(Icons.tune_outlined),

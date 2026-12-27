@@ -27,6 +27,19 @@ class SketchColors {
   static const Color files = Color(0xFFC45B56);
   static const Color filesSoft = Color(0xFFFAEAE9);
 
+  // Future Vision colored-pencil module hues (v2.0-vision)
+  static const Color blueprint = Color(0xFF6B5B95);
+  static const Color blueprintSoft = Color(0xFFEFEBF7);
+
+  static const Color inspect = Color(0xFF2F8F83);
+  static const Color inspectSoft = Color(0xFFE4F4F1);
+
+  static const Color toolkit = Color(0xFFB8862D);
+  static const Color toolkitSoft = Color(0xFFFBF3DF);
+
+  static const Color vision = Color(0xFF9B4D73);
+  static const Color visionSoft = Color(0xFFF8EAF1);
+
   // Brand & status accents
   static const Color brandCyan = Color(0xFF1AA7D4);
   static const Color danger = Color(0xFFC44742);

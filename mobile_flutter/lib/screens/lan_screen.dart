@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 import '../models/models.dart';
 import '../services/file_storage_service.dart';
 import '../services/lan_service.dart';
+import '../services/report_generator_service.dart';
 import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
@@ -758,6 +759,155 @@ class _LanScreenState extends State<LanScreen> {
     );
   }
 
+  Future<void> _openSiteTasksSheet(LanDevice dev) async {
+    List<Map<String, dynamic>> tasks = [];
+    String? errorMsg;
+    bool loading = true;
+    final taskCtrl = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: SketchColors.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) {
+          Future<void> reload() async {
+            setModal(() {
+              loading = true;
+              errorMsg = null;
+            });
+            try {
+              final list = await _lan.fetchSiteTasks(dev);
+              setModal(() {
+                tasks = list;
+                loading = false;
+              });
+            } catch (e) {
+              setModal(() {
+                errorMsg = '无法加载协同任务：$e';
+                loading = false;
+              });
+            }
+          }
+
+          if (loading && tasks.isEmpty && errorMsg == null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => reload());
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, 16, 18, MediaQuery.of(ctx).viewInsets.bottom + 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const SketchIconBadge(
+                        icon: Icons.task_alt_rounded,
+                        color: SketchColors.inspect,
+                        fillColor: SketchColors.inspectSoft,
+                        size: 32,
+                        iconSize: 17,
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text('电脑协同任务', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      ),
+                      IconButton(
+                        tooltip: '刷新任务',
+                        icon: const Icon(Icons.refresh, size: 19),
+                        onPressed: loading ? null : reload,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: taskCtrl,
+                          decoration: const InputDecoration(hintText: '派发一条现场协同任务...', isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: SketchColors.inspect),
+                        onPressed: () async {
+                          final t = taskCtrl.text.trim();
+                          if (t.isEmpty) return;
+                          try {
+                            await _lan.createSiteTask(dev, title: t, project: widget.appState.activeProject);
+                            taskCtrl.clear();
+                            await reload();
+                          } catch (e) {
+                            setModal(() => errorMsg = '派发失败：$e');
+                          }
+                        },
+                        child: const Text('派发'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(child: NestedSquareLoader(size: 24)),
+                    )
+                  else if (errorMsg != null)
+                    Text(errorMsg!, style: const TextStyle(color: SketchColors.danger, fontSize: 12))
+                  else if (tasks.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('暂无协同任务，可在电脑端或此处派发', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: SketchColors.muted)),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: tasks.length,
+                        itemBuilder: (_, i) {
+                          final t = tasks[i];
+                          final done = t['done'] == true;
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Checkbox(
+                              value: done,
+                              onChanged: (_) async {
+                                try {
+                                  await _lan.toggleSiteTask(dev, t['id'].toString());
+                                  await reload();
+                                } catch (_) {}
+                              },
+                            ),
+                            title: Text(
+                              t['title']?.toString() ?? '',
+                              style: TextStyle(
+                                fontSize: 13,
+                                decoration: done ? TextDecoration.lineThrough : null,
+                                color: done ? SketchColors.muted : SketchColors.ink,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${t['source'] == 'desktop' ? '电脑端' : '手机端'} · ${t['createdAt'] ?? ''}',
+                              style: const TextStyle(fontSize: 11, color: SketchColors.muted),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    taskCtrl.dispose();
+  }
+
   Widget _buildTransferTab(LanDevice? dev) {
     final items = widget.appState.lanItems;
     final devOnline = dev != null && (_sseOnline || _onlineKeys.contains(_deviceKey(dev)));
@@ -820,6 +970,51 @@ class _LanScreenState extends State<LanScreen> {
             ),
           ),
         ),
+
+        if (dev != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: const Size(0, 34),
+                      foregroundColor: SketchColors.vision,
+                      side: const BorderSide(color: SketchColors.vision, width: 1.2),
+                      backgroundColor: SketchColors.visionSoft,
+                    ),
+                    onPressed: () async {
+                      setState(() => _transferLabel = '正在同步项目快照至电脑大屏...');
+                      try {
+                        final md = ReportGeneratorService.generateDeliveryMarkdown(widget.appState);
+                        final payload = widget.appState.buildProjectSnapshotPayload(reportMarkdown: md);
+                        await _lan.pushProjectSnapshot(dev, payload);
+                        _toast('已同步项目实时看板至 ${dev.name}');
+                      } catch (e) {
+                        _toast('同步快照失败：$e');
+                      } finally {
+                        if (mounted) setState(() => _transferLabel = null);
+                      }
+                    },
+                    icon: const Icon(Icons.cast_connected_outlined, size: 15),
+                    label: const Text('同步项目快照至电脑大屏', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: const Size(0, 34),
+                  ),
+                  onPressed: () => _openSiteTasksSheet(dev),
+                  icon: const Icon(Icons.task_alt_rounded, size: 15, color: SketchColors.inspect),
+                  label: const Text('协同任务', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
 
         // Transfer Progress Banner (Loader 4)
         if (_transferLabel != null)

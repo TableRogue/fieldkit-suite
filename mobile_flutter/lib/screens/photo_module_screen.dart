@@ -16,6 +16,7 @@ import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
 import 'lan_screen.dart';
+import 'photo_annotate_screen.dart';
 
 class PhotoModuleScreen extends StatefulWidget {
   final AppState appState;
@@ -1462,6 +1463,23 @@ class _PhotoModuleScreenState extends State<PhotoModuleScreen> with WidgetsBindi
                             onPressed: () async {
                               Navigator.pop(ctx);
                               await _editPhotoTagsDialog(item);
+                            },
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: SketchColors.surface,
+                              backgroundColor: Colors.transparent,
+                              side: const BorderSide(color: Colors.white30),
+                            ),
+                            icon: const Icon(Icons.draw_outlined, size: 15),
+                            label: const Text('彩铅标注', style: TextStyle(fontSize: 12)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => PhotoAnnotateScreen(appState: widget.appState, photo: item),
+                                ),
+                              );
                             },
                           ),
                           if (fileExists)

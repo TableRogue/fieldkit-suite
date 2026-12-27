@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../services/lan_service.dart';
+import '../services/net_toolkit_service.dart';
 import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
@@ -117,6 +118,29 @@ class _NotesScreenState extends State<NotesScreen> {
                       if (errorMsg != null) setModalState(() => errorMsg = null);
                     },
                     decoration: const InputDecoration(hintText: '现场记录内容（IP、端口、账号、整改事项...）'),
+                  ),
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ActionChip(
+                      avatar: const Icon(Icons.auto_awesome_outlined, size: 14, color: SketchColors.vision),
+                      label: const Text('✨ 智能识别 IP / 待办', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                      backgroundColor: SketchColors.visionSoft,
+                      onPressed: () {
+                        final source = '${titleCtrl.text}\n${bodyCtrl.text}';
+                        final extracted = NetToolkitService.parseFieldText(source);
+                        if (extracted.isEmpty) {
+                          setModalState(() => errorMsg = '未检测到 IP、VLAN、MAC 或待办线索');
+                          return;
+                        }
+                        final summary = extracted.toStructuredSummary();
+                        setModalState(() {
+                          bodyCtrl.text = '${bodyCtrl.text.trim()}\n\n--- 智能提取 ---\n$summary'.trim();
+                          if (extracted.todos.isNotEmpty) isTodo = true;
+                          errorMsg = null;
+                        });
+                      },
+                    ),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(

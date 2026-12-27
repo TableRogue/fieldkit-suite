@@ -407,3 +407,108 @@ func TestQRCodeSVGAndPortFallbackAndGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestFutureVisionCommandCenterAPIs(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub, err := NewHubServer("Vision-PC", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("NewHubServer failed: %v", err)
+	}
+	srv := httptest.NewServer(hub.Routes())
+	defer srv.Close()
+
+	// 1. POST & GET /api/snapshot + disk reload persistence
+	snapBody := `{"project":"智慧园区三期","deviceName":"测试手机","summary":{"readinessScore":88,"photoCount":6,"pinCount":4,"checklistPassed":7,"checklistTotal":10,"openDefects":2,"rackTotalWatts":640},"rackUnits":[{"startU":40,"name":"CORE-SW","ip":"10.10.0.1","powerWatts":180}]}`
+	resp, err := http.Post(srv.URL+"/api/snapshot", "application/json", strings.NewReader(snapBody))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/snapshot failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	hubReloaded, err := NewHubServer("Vision-PC", 8765, tmpDir)
+	if err != nil {
+		t.Fatalf("reload NewHubServer failed: %v", err)
+	}
+	srv2 := httptest.NewServer(hubReloaded.Routes())
+	defer srv2.Close()
+
+	resp, err = http.Get(srv2.URL + "/api/snapshot")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/snapshot failed: %v", err)
+	}
+	var snapRes map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&snapRes)
+	resp.Body.Close()
+	if latest, ok := snapRes["latest"].(map[string]any); !ok || latest["project"] != "智慧园区三期" {
+		t.Fatalf("expected persisted snapshot for 智慧园区三期, got %+v", snapRes)
+	}
+
+	// 2. /api/tasks POST, GET, toggle, DELETE
+	resp, err = http.Post(srv.URL+"/api/tasks", "application/json", strings.NewReader(`{"title":"复核A01接地","project":"智慧园区三期","source":"desktop"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/tasks failed: %v", err)
+	}
+	var task SiteTask
+	_ = json.NewDecoder(resp.Body).Decode(&task)
+	resp.Body.Close()
+	if task.ID == "" || task.Done {
+		t.Fatalf("unexpected created task: %+v", task)
+	}
+
+	resp, err = http.Post(srv.URL+"/api/tasks/"+task.ID+"/toggle", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("toggle task failed: %v", err)
+	}
+	var toggled SiteTask
+	_ = json.NewDecoder(resp.Body).Decode(&toggled)
+	resp.Body.Close()
+	if !toggled.Done {
+		t.Fatalf("expected toggled task to be done")
+	}
+
+	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/tasks/"+task.ID, nil)
+	resp, err = http.DefaultClient.Do(delReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE task failed: %v", err)
+	}
+	resp.Body.Close()
+
+	// 3. /api/preview/{id} inline Content-Type for .cfg file
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "switch.cfg")
+	_, _ = fw.Write([]byte("vlan batch 10 20\n"))
+	_ = mw.Close()
+	resp, err = http.Post(srv.URL+"/api/upload", mw.FormDataContentType(), &buf)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload failed: %v", err)
+	}
+	var uploaded TransferItem
+	_ = json.NewDecoder(resp.Body).Decode(&uploaded)
+	resp.Body.Close()
+
+	resp, err = http.Get(srv.URL + "/api/preview/" + uploaded.ID)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/preview failed: %v", err)
+	}
+	previewCT := resp.Header.Get("Content-Type")
+	previewDisp := resp.Header.Get("Content-Disposition")
+	previewBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(previewCT, "text/plain") || !strings.Contains(previewDisp, "inline") || !strings.Contains(string(previewBody), "vlan batch 10 20") {
+		t.Fatalf("unexpected preview response: ct=%q disp=%q body=%q", previewCT, previewDisp, string(previewBody))
+	}
+
+	// 4. /api/report/export HTML delivery report
+	resp, err = http.Get(srv.URL + "/api/report/export")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/report/export failed: %v", err)
+	}
+	reportBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	reportHTML := string(reportBytes)
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/html") || !strings.Contains(reportHTML, "智慧园区三期") || !strings.Contains(reportHTML, "CORE-SW") {
+		t.Fatalf("unexpected report export response: ct=%q len=%d", resp.Header.Get("Content-Type"), len(reportHTML))
+	}
+}
+

@@ -151,15 +151,34 @@ class _NestedSquarePainter extends CustomPainter {
       oldDelegate.innerColor != innerColor;
 }
 
+/// Warm sketchbook paper textures available in v2.0-vision.
+enum SketchPaperStyle {
+  lined('横线素描纸'),
+  grid('工程方格纸'),
+  dots('手账点阵纸');
+
+  final String label;
+  const SketchPaperStyle(this.label);
+
+  static SketchPaperStyle fromName(String? raw) {
+    for (final s in SketchPaperStyle.values) {
+      if (s.name == raw) return s;
+    }
+    return SketchPaperStyle.lined;
+  }
+}
+
 /// Subtle warm sketchbook ruled-paper backdrop (Theme A signature texture).
 class SketchPaperBackground extends StatelessWidget {
   final Widget child;
   final double lineSpacing;
+  final SketchPaperStyle style;
 
   const SketchPaperBackground({
     super.key,
     required this.child,
     this.lineSpacing = 28,
+    this.style = SketchPaperStyle.lined,
   });
 
   @override
@@ -167,7 +186,7 @@ class SketchPaperBackground extends StatelessWidget {
     return ColoredBox(
       color: SketchColors.paper,
       child: CustomPaint(
-        painter: _SketchPaperPainter(lineSpacing: lineSpacing),
+        painter: _SketchPaperPainter(lineSpacing: lineSpacing, style: style),
         child: child,
       ),
     );
@@ -176,22 +195,57 @@ class SketchPaperBackground extends StatelessWidget {
 
 class _SketchPaperPainter extends CustomPainter {
   final double lineSpacing;
+  final SketchPaperStyle style;
 
-  const _SketchPaperPainter({required this.lineSpacing});
+  const _SketchPaperPainter({required this.lineSpacing, required this.style});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..color = SketchColors.softLine.withValues(alpha: 0.45)
-      ..strokeWidth = 0.8;
-    for (double y = lineSpacing; y < size.height; y += lineSpacing) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), linePaint);
+    switch (style) {
+      case SketchPaperStyle.lined:
+        final linePaint = Paint()
+          ..color = SketchColors.softLine.withValues(alpha: 0.45)
+          ..strokeWidth = 0.8;
+        for (double y = lineSpacing; y < size.height; y += lineSpacing) {
+          canvas.drawLine(Offset(0, y), Offset(size.width, y), linePaint);
+        }
+        break;
+      case SketchPaperStyle.grid:
+        final step = lineSpacing * 0.85;
+        final minor = Paint()
+          ..color = SketchColors.softLine.withValues(alpha: 0.34)
+          ..strokeWidth = 0.65;
+        final major = Paint()
+          ..color = SketchColors.softLine.withValues(alpha: 0.65)
+          ..strokeWidth = 1.0;
+        int col = 0;
+        for (double x = 0; x < size.width; x += step) {
+          canvas.drawLine(Offset(x, 0), Offset(x, size.height), col % 4 == 0 ? major : minor);
+          col++;
+        }
+        int row = 0;
+        for (double y = 0; y < size.height; y += step) {
+          canvas.drawLine(Offset(0, y), Offset(size.width, y), row % 4 == 0 ? major : minor);
+          row++;
+        }
+        break;
+      case SketchPaperStyle.dots:
+        final step = lineSpacing * 0.78;
+        final dotPaint = Paint()
+          ..color = SketchColors.muted.withValues(alpha: 0.22)
+          ..style = PaintingStyle.fill;
+        for (double y = step / 2; y < size.height; y += step) {
+          for (double x = step / 2; x < size.width; x += step) {
+            canvas.drawCircle(Offset(x, y), 1.15, dotPaint);
+          }
+        }
+        break;
     }
   }
 
   @override
   bool shouldRepaint(covariant _SketchPaperPainter oldDelegate) =>
-      oldDelegate.lineSpacing != lineSpacing;
+      oldDelegate.lineSpacing != lineSpacing || oldDelegate.style != style;
 }
 
 /// Hand-sketched colored-pencil card with warm offset shadow, optional left accent stripe,
@@ -465,3 +519,225 @@ class SketchEmptyState extends StatelessWidget {
     );
   }
 }
+
+/// Hand-sketched circular colored-pencil progress ring with centered value & subtitle.
+class SketchProgressRing extends StatelessWidget {
+  final double progress; // 0.0 .. 1.0
+  final double size;
+  final double strokeWidth;
+  final Color color;
+  final Color trackColor;
+  final String? valueText;
+  final String? subtitle;
+
+  const SketchProgressRing({
+    super.key,
+    required this.progress,
+    this.size = 92,
+    this.strokeWidth = 9,
+    this.color = SketchColors.inspect,
+    this.trackColor = SketchColors.softLine,
+    this.valueText,
+    this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = progress.clamp(0.0, 1.0);
+    final label = valueText ?? '${(clamped * 100).round()}%';
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _SketchProgressRingPainter(
+          progress: clamped,
+          strokeWidth: strokeWidth,
+          color: color,
+          trackColor: trackColor,
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: size * 0.22,
+                  fontWeight: FontWeight.w800,
+                  fontFamily: 'monospace',
+                  color: SketchColors.ink,
+                ),
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty)
+                Text(
+                  subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: (size * 0.115).clamp(9.0, 12.0),
+                    fontWeight: FontWeight.w600,
+                    color: SketchColors.muted,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SketchProgressRingPainter extends CustomPainter {
+  final double progress;
+  final double strokeWidth;
+  final Color color;
+  final Color trackColor;
+
+  const _SketchProgressRingPainter({
+    required this.progress,
+    required this.strokeWidth,
+    required this.color,
+    required this.trackColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - strokeWidth - 4) / 2;
+    if (radius <= 0) return;
+
+    // Subtle outer graphite ring for sketchbook feel
+    canvas.drawCircle(
+      center,
+      radius + strokeWidth * 0.56,
+      Paint()
+        ..color = SketchColors.stroke.withValues(alpha: 0.22)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+
+    final trackPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    if (progress > 0) {
+      final arcPaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        -math.pi / 2,
+        math.pi * 2 * progress,
+        false,
+        arcPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SketchProgressRingPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.color != color ||
+      oldDelegate.trackColor != trackColor ||
+      oldDelegate.strokeWidth != strokeWidth;
+}
+
+/// Compact colored-pencil status or tag pill badge with optional leading icon.
+class SketchPillBadge extends StatelessWidget {
+  final String label;
+  final Color color;
+  final Color fillColor;
+  final IconData? icon;
+  final bool monospace;
+
+  const SketchPillBadge({
+    super.key,
+    required this.label,
+    this.color = SketchColors.lan,
+    this.fillColor = SketchColors.lanSoft,
+    this.icon,
+    this.monospace = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: fillColor,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.65), width: 1.1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12.5, color: color),
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                fontFamily: monospace ? 'monospace' : null,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Colored square bullet + bold section title + optional trailing action widget.
+class SketchSectionTitle extends StatelessWidget {
+  final String title;
+  final Color color;
+  final Widget? trailing;
+  final EdgeInsetsGeometry padding;
+
+  const SketchSectionTitle({
+    super.key,
+    required this.title,
+    required this.color,
+    this.trailing,
+    this.padding = const EdgeInsets.only(left: 2, bottom: 8),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: padding,
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2)),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: SketchColors.muted),
+            ),
+          ),
+          if (trailing != null) trailing!,
+        ],
+      ),
+    );
+  }
+}
+

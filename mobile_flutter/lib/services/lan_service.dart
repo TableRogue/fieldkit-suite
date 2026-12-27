@@ -698,6 +698,70 @@ class LanService {
   }
 
   String downloadUrl(LanDevice device, String itemId) => '${device.baseUrl}/api/download/$itemId';
+
+  /// Syncs an active project snapshot to the Windows Command Center (`/api/snapshot`).
+  Future<Map<String, dynamic>> pushProjectSnapshot(LanDevice device, Map<String, dynamic> snapshot) async {
+    final res = await http
+        .post(
+          Uri.parse('${device.baseUrl}/api/snapshot'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode(snapshot),
+        )
+        .timeout(const Duration(seconds: 6));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('同步项目快照失败 (HTTP ${res.statusCode})');
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  /// Fetches collaborative dispatch tasks from Windows Command Center (`/api/tasks`).
+  Future<List<Map<String, dynamic>>> fetchSiteTasks(LanDevice device) async {
+    final res = await http
+        .get(Uri.parse('${device.baseUrl}/api/tasks'))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception('获取协同任务失败 (HTTP ${res.statusCode})');
+    }
+    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+    final raw = decoded['tasks'];
+    if (raw is! List) return const [];
+    return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// Creates a new PC <-> Mobile collaborative task on Windows Command Center.
+  Future<Map<String, dynamic>> createSiteTask(
+    LanDevice device, {
+    required String title,
+    String project = '',
+    String priority = 'normal',
+  }) async {
+    final res = await http
+        .post(
+          Uri.parse('${device.baseUrl}/api/tasks'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'title': title.trim(),
+            'project': project.trim(),
+            'priority': priority,
+            'source': 'mobile',
+          }),
+        )
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('创建协同任务失败 (HTTP ${res.statusCode})');
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  /// Toggles completion status of a collaborative task (`/api/tasks/{id}/toggle`).
+  Future<void> toggleSiteTask(LanDevice device, String id) async {
+    final res = await http
+        .post(Uri.parse('${device.baseUrl}/api/tasks/$id/toggle'))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('更新任务状态失败 (HTTP ${res.statusCode})');
+    }
+  }
 }
 
 class LanSseConnection {

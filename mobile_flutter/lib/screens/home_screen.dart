@@ -3,6 +3,9 @@ import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
 import 'photo_module_screen.dart';
+import 'blueprint_screen.dart';
+import 'inspection_screen.dart';
+import 'net_toolkit_screen.dart';
 import 'notes_screen.dart';
 import 'lan_screen.dart';
 import 'files_screen.dart';
@@ -296,15 +299,169 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _showGlobalSearchSheet(BuildContext context) async {
+    final ctrl = TextEditingController();
+    String query = '';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: SketchColors.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) {
+          final q = query.trim().toLowerCase();
+          final results = <(String, String, Color, VoidCallback)>[];
+          if (q.isNotEmpty) {
+            for (final p in appState.currentProjectPhotos) {
+              if (p.matchesQuery(q)) {
+                results.add((
+                  '照片 · ${p.nonEmptyTags.isEmpty ? "未分类" : p.nonEmptyTags.join(" / ")}',
+                  p.timestamp,
+                  SketchColors.photo,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, PhotoModuleScreen(appState: appState, initialTab: 1));
+                  },
+                ));
+              }
+            }
+            for (final n in appState.notes) {
+              if (n.matchesQuery(q)) {
+                results.add((
+                  '便签 · ${n.title}',
+                  n.body.replaceAll('\n', ' '),
+                  SketchColors.notes,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, NotesScreen(appState: appState));
+                  },
+                ));
+              }
+            }
+            for (final f in appState.files) {
+              if (f.matchesQuery(q)) {
+                results.add((
+                  '文件 · ${f.name}',
+                  '${f.currentVersion} · ${f.project}',
+                  SketchColors.files,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, FilesScreen(appState: appState));
+                  },
+                ));
+              }
+            }
+            for (final pin in appState.currentBlueprint.pins) {
+              if (pin.label.toLowerCase().contains(q) || pin.ip.toLowerCase().contains(q) || pin.note.toLowerCase().contains(q)) {
+                results.add((
+                  '点位 · ${pin.label}',
+                  pin.ip.isEmpty ? pin.note : pin.ip,
+                  SketchColors.blueprint,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, BlueprintScreen(appState: appState, initialTab: 0));
+                  },
+                ));
+              }
+            }
+            for (final c in appState.currentInspectionItems) {
+              if (c.title.toLowerCase().contains(q) || c.phase.toLowerCase().contains(q)) {
+                results.add((
+                  '验收 · ${c.title}',
+                  c.phase,
+                  SketchColors.inspect,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, InspectionScreen(appState: appState, initialTab: 0));
+                  },
+                ));
+              }
+            }
+            for (final d in appState.currentDefects) {
+              if (d.title.toLowerCase().contains(q) || d.description.toLowerCase().contains(q)) {
+                results.add((
+                  '隐患 · ${d.title}',
+                  d.assignee,
+                  SketchColors.danger,
+                  () {
+                    Navigator.pop(ctx);
+                    _open(context, InspectionScreen(appState: appState, initialTab: 1));
+                  },
+                ));
+              }
+            }
+          }
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('全域快速搜索', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    onChanged: (v) => setModal(() => query = v),
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search),
+                      hintText: '搜索照片、便签、文件、点位、验收项、隐患...',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (q.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('输入关键词即可跨全部现场模块检索', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: SketchColors.muted)),
+                    )
+                  else if (results.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('未找到匹配记录', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: SketchColors.muted)),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 300),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: results.length,
+                        itemBuilder: (_, i) {
+                          final (title, sub, color, onTap) = results[i];
+                          return ListTile(
+                            dense: true,
+                            leading: Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                            ),
+                            title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            subtitle: sub.isEmpty ? null : Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: SketchColors.muted)),
+                            onTap: onTap,
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    ctrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final summary = appState.projectHealthSummary();
     return SketchPaperBackground(
+      style: appState.paperStyle,
       child: SafeArea(
         child: Column(
           children: [
             // Brand + Overflow-Safe Active Project Header (Theme A Warm Sketchbook)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 14, 10),
+              padding: const EdgeInsets.fromLTRB(16, 12, 14, 8),
               child: Row(
                 children: [
                   const CompanyLogoBadge(size: 40),
@@ -415,6 +572,17 @@ class HomeScreen extends StatelessWidget {
                     radius: 12,
                     borderColor: SketchColors.stroke,
                     color: SketchColors.surface,
+                    onTap: () => _showGlobalSearchSheet(context),
+                    child: const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Icon(Icons.search_rounded, size: 19, color: SketchColors.ink),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  SketchCard(
+                    radius: 12,
+                    borderColor: SketchColors.stroke,
+                    color: SketchColors.surface,
                     onTap: () => _showManageProjectsSheet(context),
                     child: const Padding(
                       padding: EdgeInsets.all(8),
@@ -425,11 +593,55 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
 
+            // Compact Future Vision Project Pulse Strip
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: SketchCard(
+                color: SketchColors.visionSoft,
+                borderColor: SketchColors.vision,
+                radius: 13,
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                child: Row(
+                  children: [
+                    const Icon(Icons.auto_awesome_outlined, size: 15, color: SketchColors.vision),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        '就绪 ${(summary.readinessScore * 100).round()}% · 点位 ${summary.pinCount} · 隐患 ${summary.openDefects}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: SketchColors.ink),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      onTap: () {
+                        appState.loadFutureDemoScenario();
+                        _toast(context, '已切换至「智慧园区三期」示范工程');
+                      },
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: SketchColors.vision,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          '体验未来示范',
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
             // Reorderable 1-row-per-tool colored-pencil card list
             Expanded(
               child: ReorderableListView.builder(
                 buildDefaultDragHandles: false,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
                 itemCount: appState.toolOrder.length,
                 onReorder: appState.reorderTools,
                 proxyDecorator: (child, _, __) => Material(
@@ -440,7 +652,7 @@ class HomeScreen extends StatelessWidget {
                   final toolId = appState.toolOrder[index];
                   return Padding(
                     key: ValueKey(toolId),
-                    padding: const EdgeInsets.only(bottom: 13),
+                    padding: const EdgeInsets.only(bottom: 12),
                     child: _buildToolRow(context, toolId, index),
                   );
                 },
@@ -485,6 +697,99 @@ class HomeScreen extends StatelessWidget {
               accent: SketchColors.photo,
               accentSoft: SketchColors.photoSoft,
               onTap: () => _open(context, PhotoModuleScreen(appState: appState, initialTab: 3)),
+            ),
+          ],
+        );
+      case 'blueprint':
+        return _ToolCard(
+          index: index,
+          icon: Icons.map_outlined,
+          title: '图纸与机柜',
+          subtitle: '平面标点、拓扑连线与 42U 立面',
+          accent: SketchColors.blueprint,
+          accentSoft: SketchColors.blueprintSoft,
+          onTap: () => _open(context, BlueprintScreen(appState: appState, initialTab: 0)),
+          actions: [
+            _SubPill(
+              icon: Icons.place_outlined,
+              label: '点位 (${appState.currentBlueprint.pins.length})',
+              accent: SketchColors.blueprint,
+              accentSoft: SketchColors.blueprintSoft,
+              onTap: () => _open(context, BlueprintScreen(appState: appState, initialTab: 0)),
+            ),
+            _SubPill(
+              icon: Icons.dns_outlined,
+              label: '机柜 (${appState.currentRackUnits.length})',
+              accent: SketchColors.blueprint,
+              accentSoft: SketchColors.blueprintSoft,
+              onTap: () => _open(context, BlueprintScreen(appState: appState, initialTab: 1)),
+            ),
+          ],
+        );
+      case 'inspection':
+        final openDefects = appState.currentDefects.where((d) => d.status != 'verified').length;
+        return _ToolCard(
+          index: index,
+          icon: Icons.fact_check_outlined,
+          title: '验收与整改',
+          subtitle: '检查清单、隐患闭环与手写签收报告',
+          accent: SketchColors.inspect,
+          accentSoft: SketchColors.inspectSoft,
+          onTap: () => _open(context, InspectionScreen(appState: appState, initialTab: 0)),
+          actions: [
+            _SubPill(
+              icon: Icons.checklist_rounded,
+              label: '清单 (${appState.currentInspectionItems.length})',
+              accent: SketchColors.inspect,
+              accentSoft: SketchColors.inspectSoft,
+              onTap: () => _open(context, InspectionScreen(appState: appState, initialTab: 0)),
+            ),
+            _SubPill(
+              icon: Icons.report_problem_outlined,
+              label: '隐患 ($openDefects)',
+              accent: SketchColors.inspect,
+              accentSoft: SketchColors.inspectSoft,
+              onTap: () => _open(context, InspectionScreen(appState: appState, initialTab: 1)),
+            ),
+            _SubPill(
+              icon: Icons.draw_outlined,
+              label: '签收报告',
+              accent: SketchColors.inspect,
+              accentSoft: SketchColors.inspectSoft,
+              onTap: () => _open(context, InspectionScreen(appState: appState, initialTab: 2)),
+            ),
+          ],
+        );
+      case 'toolkit':
+        return _ToolCard(
+          index: index,
+          icon: Icons.handyman_outlined,
+          title: '网络工具箱',
+          subtitle: 'TCP 探测、CIDR 子网、PoE 速算与 CLI',
+          accent: SketchColors.toolkit,
+          accentSoft: SketchColors.toolkitSoft,
+          onTap: () => _open(context, NetToolkitScreen(appState: appState, initialTab: 0)),
+          actions: [
+            _SubPill(
+              icon: Icons.radar_rounded,
+              label: '探测',
+              accent: SketchColors.toolkit,
+              accentSoft: SketchColors.toolkitSoft,
+              onTap: () => _open(context, NetToolkitScreen(appState: appState, initialTab: 0)),
+            ),
+            _SubPill(
+              icon: Icons.grid_4x4_rounded,
+              label: '子网',
+              accent: SketchColors.toolkit,
+              accentSoft: SketchColors.toolkitSoft,
+              onTap: () => _open(context, NetToolkitScreen(appState: appState, initialTab: 1)),
+            ),
+            _SubPill(
+              icon: Icons.terminal_rounded,
+              label: 'CLI',
+              accent: SketchColors.toolkit,
+              accentSoft: SketchColors.toolkitSoft,
+              onTap: () => _open(context, NetToolkitScreen(appState: appState, initialTab: 3)),
             ),
           ],
         );

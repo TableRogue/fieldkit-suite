@@ -3,17 +3,28 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
+import '../models/vision_models.dart';
+import '../widgets/sketch_widgets.dart';
 
 class AppState extends ChangeNotifier {
   static const _storageKey = 'fieldkit_state_v2';
-  static const String appVersion = '0.1.4';
+  static const String appVersion = '2.0.0-vision';
+  static const List<String> allToolIds = [
+    'photo',
+    'blueprint',
+    'inspection',
+    'toolkit',
+    'notes',
+    'lan',
+    'files',
+  ];
 
   bool isLoaded = false;
   String? lastPersistenceError;
 
   String activeProject = '默认项目';
   List<String> projects = ['默认项目'];
-  List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
+  List<String> toolOrder = List<String>.from(allToolIds);
 
   // User-configurable settings
   String deviceName = '小华手机端';
@@ -21,6 +32,7 @@ class AppState extends ChangeNotifier {
   int photoJpegQuality = 85;
   bool watermarkShowTime = true;
   String watermarkCustomText = '';
+  SketchPaperStyle paperStyle = SketchPaperStyle.lined;
 
   // Tool 1: Photo Archiving & True Tree N-Level Tag Templates (isolated per project)
   int _idCounter = 0;
@@ -28,6 +40,13 @@ class AppState extends ChangeNotifier {
     '默认项目': ProjectTagData.initial(),
   };
   final Map<String, int> _projectPhotoSeq = {};
+
+  // Future Vision modules (isolated per project)
+  final Map<String, ProjectBlueprint> _projectBlueprints = {};
+  List<RackUnit> rackUnits = [];
+  List<InspectionItem> inspectionItems = [];
+  List<DefectTicket> defects = [];
+  final Map<String, SignatureRecord> _projectSignatures = {};
 
   ProjectTagData _tagDataFor(String projectName) =>
       _projectTagData.putIfAbsent(projectName, ProjectTagData.initial);
@@ -53,7 +72,7 @@ class AppState extends ChangeNotifier {
   int tagTemplateCountForProject(String projectName) =>
       _projectTagData[projectName]?.tagTemplates.length ?? 1;
 
-  /// Returns names of removed projects that still have photos, files, or tag templates preserved.
+  /// Returns names of removed projects that still have photos, files, vision records, or tag templates preserved.
   List<String> get archivedProjectNames {
     final activeSet = projects.toSet();
     final archived = <String>{};
@@ -64,6 +83,21 @@ class AppState extends ChangeNotifier {
       if (f.project.isNotEmpty && !f.isGlobal && !activeSet.contains(f.project)) archived.add(f.project);
     }
     for (final k in _projectTagData.keys) {
+      if (k.isNotEmpty && !activeSet.contains(k)) archived.add(k);
+    }
+    for (final k in _projectBlueprints.keys) {
+      if (k.isNotEmpty && !activeSet.contains(k)) archived.add(k);
+    }
+    for (final r in rackUnits) {
+      if (r.project.isNotEmpty && !activeSet.contains(r.project)) archived.add(r.project);
+    }
+    for (final c in inspectionItems) {
+      if (c.project.isNotEmpty && !activeSet.contains(c.project)) archived.add(c.project);
+    }
+    for (final d in defects) {
+      if (d.project.isNotEmpty && !activeSet.contains(d.project)) archived.add(d.project);
+    }
+    for (final k in _projectSignatures.keys) {
       if (k.isNotEmpty && !activeSet.contains(k)) archived.add(k);
     }
     return archived.toList()..sort();
@@ -135,8 +169,14 @@ class AppState extends ChangeNotifier {
         'photoJpegQuality': photoJpegQuality,
         'watermarkShowTime': watermarkShowTime,
         'watermarkCustomText': watermarkCustomText,
+        'paperStyle': paperStyle.name,
         'projectTagData': _projectTagData.map((k, v) => MapEntry(k, v.toJson())),
         'projectPhotoSeq': _projectPhotoSeq,
+        'projectBlueprints': _projectBlueprints.map((k, v) => MapEntry(k, v.toJson())),
+        'rackUnits': rackUnits.map((r) => r.toJson()).toList(),
+        'inspectionItems': inspectionItems.map((c) => c.toJson()).toList(),
+        'defects': defects.map((d) => d.toJson()).toList(),
+        'projectSignatures': _projectSignatures.map((k, v) => MapEntry(k, v.toJson())),
         'watermarkEnabled': watermarkEnabled,
         'gridEnabled': gridEnabled,
         'cameraAspectRatio': cameraAspectRatio,
@@ -160,8 +200,19 @@ class AppState extends ChangeNotifier {
     }
 
     if (data['toolOrder'] is List) {
-      final list = (data['toolOrder'] as List).map((e) => e.toString()).toList();
-      if (list.length == 4) toolOrder = list;
+      final raw = (data['toolOrder'] as List).map((e) => e.toString()).toList();
+      final migrated = <String>[];
+      for (final id in raw) {
+        if (allToolIds.contains(id) && !migrated.contains(id)) {
+          migrated.add(id);
+        }
+      }
+      for (final id in allToolIds) {
+        if (!migrated.contains(id)) {
+          migrated.add(id);
+        }
+      }
+      toolOrder = migrated;
     }
 
     if (data['deviceName'] is String && (data['deviceName'] as String).trim().isNotEmpty) {
@@ -179,6 +230,9 @@ class AppState extends ChangeNotifier {
     }
     if (data['watermarkCustomText'] is String) {
       watermarkCustomText = data['watermarkCustomText'] as String;
+    }
+    if (data['paperStyle'] is String) {
+      paperStyle = SketchPaperStyle.fromName(data['paperStyle'] as String);
     }
 
     if (data['projectTagData'] is Map) {
@@ -214,6 +268,45 @@ class AppState extends ChangeNotifier {
       for (final entry in rawSeq.entries) {
         final v = (entry.value as num?)?.toInt();
         if (v != null && v > 0) _projectPhotoSeq[entry.key] = v;
+      }
+    }
+
+    _projectBlueprints.clear();
+    if (data['projectBlueprints'] is Map) {
+      final rawBp = Map<String, dynamic>.from(data['projectBlueprints'] as Map);
+      for (final entry in rawBp.entries) {
+        final projectKey = entry.key.trim();
+        if (projectKey.isEmpty || entry.value is! Map) continue;
+        final bp = ProjectBlueprint.fromJson(Map<String, dynamic>.from(entry.value as Map));
+        bp.project = projectKey;
+        _projectBlueprints[projectKey] = bp;
+      }
+    }
+    rackUnits = (data['rackUnits'] is List)
+        ? (data['rackUnits'] as List)
+            .whereType<Map>()
+            .map((e) => RackUnit.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <RackUnit>[];
+    inspectionItems = (data['inspectionItems'] is List)
+        ? (data['inspectionItems'] as List)
+            .whereType<Map>()
+            .map((e) => InspectionItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <InspectionItem>[];
+    defects = (data['defects'] is List)
+        ? (data['defects'] as List)
+            .whereType<Map>()
+            .map((e) => DefectTicket.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <DefectTicket>[];
+    _projectSignatures.clear();
+    if (data['projectSignatures'] is Map) {
+      final rawSig = Map<String, dynamic>.from(data['projectSignatures'] as Map);
+      for (final entry in rawSig.entries) {
+        final projectKey = entry.key.trim();
+        if (projectKey.isEmpty || entry.value is! Map) continue;
+        _projectSignatures[projectKey] = SignatureRecord.fromJson(Map<String, dynamic>.from(entry.value as Map));
       }
     }
 
@@ -319,6 +412,7 @@ class AppState extends ChangeNotifier {
     int? photoJpegQuality,
     bool? watermarkShowTime,
     String? watermarkCustomText,
+    SketchPaperStyle? paperStyle,
   }) {
     if (deviceName != null && deviceName.trim().isNotEmpty) {
       this.deviceName = deviceName.trim();
@@ -335,6 +429,16 @@ class AppState extends ChangeNotifier {
     if (watermarkCustomText != null) {
       this.watermarkCustomText = watermarkCustomText.trim();
     }
+    if (paperStyle != null) {
+      this.paperStyle = paperStyle;
+    }
+    notifyListeners();
+    save();
+  }
+
+  void updatePaperStyle(SketchPaperStyle style) {
+    if (paperStyle == style) return;
+    paperStyle = style;
     notifyListeners();
     save();
   }
@@ -376,6 +480,33 @@ class AppState extends ChangeNotifier {
     final movedSeq = _projectPhotoSeq.remove(oldName);
     if (movedSeq != null) {
       _projectPhotoSeq[clean] = movedSeq;
+    }
+    final movedBp = _projectBlueprints.remove(oldName);
+    if (movedBp != null) {
+      movedBp.project = clean;
+      for (final pin in movedBp.pins) {
+        pin.project = clean;
+      }
+      _projectBlueprints[clean] = movedBp;
+    }
+    for (final r in rackUnits) {
+      if (r.project == oldName) r.project = clean;
+    }
+    for (final c in inspectionItems) {
+      if (c.project == oldName) c.project = clean;
+    }
+    for (final d in defects) {
+      if (d.project == oldName) d.project = clean;
+    }
+    final movedSig = _projectSignatures.remove(oldName);
+    if (movedSig != null) {
+      _projectSignatures[clean] = SignatureRecord(
+        project: clean,
+        signerName: movedSig.signerName,
+        signerRole: movedSig.signerRole,
+        signedAt: movedSig.signedAt,
+        strokes: movedSig.strokes,
+      );
     }
     for (final f in files) {
       if (f.project == oldName) f.project = clean;
@@ -426,7 +557,7 @@ class AppState extends ChangeNotifier {
     save();
   }
 
-  /// Permanently removes archived photos, files, and tag templates for a removed project.
+  /// Permanently removes archived photos, files, vision records, and tag templates for a removed project.
   void purgeArchivedProjectData(String name, {bool notify = true}) {
     final toRemovePhotos = photos.where((p) => p.project == name).toList();
     for (final p in toRemovePhotos) {
@@ -444,6 +575,14 @@ class AppState extends ChangeNotifier {
 
     _projectTagData.remove(name);
     _projectPhotoSeq.remove(name);
+    final removedBp = _projectBlueprints.remove(name);
+    if (removedBp != null && removedBp.customImagePath != null && removedBp.customImagePath!.contains('fieldkit_files')) {
+      _deleteLocalFileIfExists(removedBp.customImagePath);
+    }
+    rackUnits.removeWhere((r) => r.project == name);
+    inspectionItems.removeWhere((c) => c.project == name);
+    defects.removeWhere((d) => d.project == name);
+    _projectSignatures.remove(name);
 
     if (notify) {
       notifyListeners();
@@ -1194,4 +1333,879 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     save();
   }
+
+  // =========================================================================
+  // Future Vision v2.0-vision Modules (Blueprint, Rack, Inspection, Defects, Signature)
+  // =========================================================================
+
+  // --- Blueprint & Spatial Pins ---
+  ProjectBlueprint blueprintForProject(String projectName) => _projectBlueprints.putIfAbsent(
+        projectName,
+        () => ProjectBlueprint(project: projectName),
+      );
+
+  ProjectBlueprint get currentBlueprint => blueprintForProject(activeProject);
+
+  void setBlueprintTemplate(String templateType, {String? title}) {
+    final bp = currentBlueprint;
+    bp.templateType = templateType;
+    bp.title = title?.trim().isNotEmpty == true ? title!.trim() : ProjectBlueprint.templateLabel(templateType);
+    if (templateType != 'custom_image') {
+      bp.customImagePath = null;
+    }
+    notifyListeners();
+    save();
+  }
+
+  void setBlueprintCustomImage(String imagePath, {String? title}) {
+    final bp = currentBlueprint;
+    bp.templateType = 'custom_image';
+    bp.customImagePath = imagePath;
+    bp.title = title?.trim().isNotEmpty == true ? title!.trim() : '自定义导入图纸';
+    notifyListeners();
+    save();
+  }
+
+  BlueprintPin addBlueprintPin({
+    required double x,
+    required double y,
+    required String label,
+    String category = 'camera',
+    String status = 'planned',
+    String ip = '',
+    String? uplinkPinId,
+    String note = '',
+    List<String>? linkedPhotoIds,
+  }) {
+    final pin = BlueprintPin(
+      id: 'pin-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+      project: activeProject,
+      x: x.clamp(0.03, 0.97),
+      y: y.clamp(0.03, 0.97),
+      label: label.trim().isEmpty ? '点位 ${currentBlueprint.pins.length + 1}' : label.trim(),
+      category: category,
+      status: status,
+      ip: ip.trim(),
+      uplinkPinId: uplinkPinId,
+      note: note.trim(),
+      linkedPhotoIds: linkedPhotoIds,
+      updatedAt: _nowStamp(),
+    );
+    currentBlueprint.pins.add(pin);
+    notifyListeners();
+    save();
+    return pin;
+  }
+
+  bool updateBlueprintPin(
+    String pinId, {
+    double? x,
+    double? y,
+    String? label,
+    String? category,
+    String? status,
+    String? ip,
+    String? uplinkPinId,
+    bool clearUplink = false,
+    String? note,
+    List<String>? linkedPhotoIds,
+  }) {
+    final bp = currentBlueprint;
+    final idx = bp.pins.indexWhere((p) => p.id == pinId);
+    if (idx < 0) return false;
+    bp.pins[idx] = bp.pins[idx].copyWith(
+      x: x?.clamp(0.03, 0.97),
+      y: y?.clamp(0.03, 0.97),
+      label: label?.trim(),
+      category: category,
+      status: status,
+      ip: ip?.trim(),
+      uplinkPinId: uplinkPinId,
+      clearUplink: clearUplink,
+      note: note?.trim(),
+      linkedPhotoIds: linkedPhotoIds,
+      updatedAt: _nowStamp(),
+    );
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void deleteBlueprintPin(String pinId) {
+    final bp = currentBlueprint;
+    bp.pins.removeWhere((p) => p.id == pinId);
+    for (int i = 0; i < bp.pins.length; i++) {
+      if (bp.pins[i].uplinkPinId == pinId) {
+        bp.pins[i] = bp.pins[i].copyWith(clearUplink: true);
+      }
+    }
+    for (final d in defects) {
+      if (d.linkedPinId == pinId) d.linkedPinId = null;
+    }
+    notifyListeners();
+    save();
+  }
+
+  // --- Rack Elevation Units ---
+  List<RackUnit> rackUnitsForProject(String projectName) =>
+      rackUnits.where((r) => r.project == projectName).toList(growable: false)
+        ..sort((a, b) => b.startU.compareTo(a.startU));
+
+  List<RackUnit> get currentRackUnits => rackUnitsForProject(activeProject);
+
+  RackUnit addRackUnit({
+    String rackName = 'A01 弱电总柜',
+    required int startU,
+    int heightU = 1,
+    required String name,
+    String category = 'switch',
+    String ip = '',
+    String vlan = '',
+    double powerWatts = 35,
+    int portsUsed = 0,
+    int portsTotal = 24,
+    String status = 'ok',
+    String note = '',
+  }) {
+    final unit = RackUnit(
+      id: 'ru-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+      project: activeProject,
+      rackName: rackName.trim().isEmpty ? 'A01 弱电总柜' : rackName.trim(),
+      startU: startU.clamp(1, 42),
+      heightU: heightU.clamp(1, 12),
+      name: name.trim().isEmpty ? '未命名设备' : name.trim(),
+      category: category,
+      ip: ip.trim(),
+      vlan: vlan.trim(),
+      powerWatts: powerWatts < 0 ? 0 : powerWatts,
+      portsUsed: portsUsed < 0 ? 0 : portsUsed,
+      portsTotal: portsTotal < 0 ? 0 : portsTotal,
+      status: status,
+      note: note.trim(),
+    );
+    rackUnits.add(unit);
+    notifyListeners();
+    save();
+    return unit;
+  }
+
+  bool updateRackUnit(
+    String id, {
+    String? rackName,
+    int? startU,
+    int? heightU,
+    String? name,
+    String? category,
+    String? ip,
+    String? vlan,
+    double? powerWatts,
+    int? portsUsed,
+    int? portsTotal,
+    String? status,
+    String? note,
+  }) {
+    final idx = rackUnits.indexWhere((r) => r.id == id);
+    if (idx < 0) return false;
+    final r = rackUnits[idx];
+    if (rackName != null && rackName.trim().isNotEmpty) r.rackName = rackName.trim();
+    if (startU != null) r.startU = startU.clamp(1, 42);
+    if (heightU != null) r.heightU = heightU.clamp(1, 12);
+    if (name != null && name.trim().isNotEmpty) r.name = name.trim();
+    if (category != null) r.category = category;
+    if (ip != null) r.ip = ip.trim();
+    if (vlan != null) r.vlan = vlan.trim();
+    if (powerWatts != null) r.powerWatts = powerWatts < 0 ? 0 : powerWatts;
+    if (portsUsed != null) r.portsUsed = portsUsed < 0 ? 0 : portsUsed;
+    if (portsTotal != null) r.portsTotal = portsTotal < 0 ? 0 : portsTotal;
+    if (status != null) r.status = status;
+    if (note != null) r.note = note.trim();
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void deleteRackUnit(String id) {
+    rackUnits.removeWhere((r) => r.id == id);
+    notifyListeners();
+    save();
+  }
+
+  // --- Inspection Checklists ---
+  static const Map<String, List<List<String>>> inspectionTemplates = {
+    '机房综合布线验收': [
+      ['机房环境', '机柜垂直度与接地铜排检查', '接地电阻 < 1Ω，前后门锁完好'],
+      ['机房环境', 'UPS 蓄电池及双路市电切换', '模拟断电切换无中断'],
+      ['布线施工', '六类网线链路通断与标签核对', '两端打签一致，理线整齐无死折'],
+      ['布线施工', '光缆熔接衰减抽测', '单模链路损耗 ≤ 0.35dB/km'],
+      ['资产归档', '机柜 U 位图与实景照片归档', '每柜正面/背面/铭牌齐全'],
+    ],
+    '网络割接上线核查': [
+      ['割接前备份', '核心交换机运行配置备份', '已同步至文件管理并留存回滚版本'],
+      ['链路联通', '核心至汇聚万兆光口误码检查', 'CRC 错误计数为 0，光衰正常'],
+      ['业务验证', 'VLAN 划分与 DHCP 地址池测试', '终端获取 IP 及网关通信正常'],
+      ['安全加固', '禁用 Telnet 并启用 SSH 密钥/强口令', '管理员账号最小权限审计'],
+    ],
+    '安防监控点位验收': [
+      ['点位安装', '枪机/球机支架稳固及防水胶处理', '户外接口做回水弯与密封'],
+      ['画面质量', '日夜模式切换与焦距角度复核', '关键出入口无逆光死角'],
+      ['存储录像', 'NVR 录像周期与回放抽检', '满足 30/90 天存储策略'],
+      ['联网校验', '摄像头 IP 规划与 NTP 对时', 'OSD 时间与标准时间误差 < 2s'],
+    ],
+  };
+
+  List<InspectionItem> inspectionForProject(String projectName) =>
+      inspectionItems.where((c) => c.project == projectName).toList(growable: false);
+
+  List<InspectionItem> get currentInspectionItems => inspectionForProject(activeProject);
+
+  int applyInspectionTemplate(String templateName) {
+    final rows = inspectionTemplates[templateName];
+    if (rows == null || rows.isEmpty) return 0;
+    final existingTitles = currentInspectionItems.map((e) => e.title).toSet();
+    int added = 0;
+    for (final row in rows) {
+      if (existingTitles.contains(row[1])) continue;
+      inspectionItems.add(
+        InspectionItem(
+          id: 'ins-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+          project: activeProject,
+          phase: row[0],
+          title: row[1],
+          standard: row.length > 2 ? row[2] : '',
+          status: 'pending',
+          updatedAt: _nowStamp(),
+        ),
+      );
+      added++;
+    }
+    if (added > 0) {
+      notifyListeners();
+      save();
+    }
+    return added;
+  }
+
+  InspectionItem addInspectionItem({
+    required String phase,
+    required String title,
+    String standard = '',
+    String status = 'pending',
+    String remark = '',
+  }) {
+    final item = InspectionItem(
+      id: 'ins-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+      project: activeProject,
+      phase: phase.trim().isEmpty ? '现场核查' : phase.trim(),
+      title: title.trim(),
+      standard: standard.trim(),
+      status: status,
+      remark: remark.trim(),
+      updatedAt: _nowStamp(),
+    );
+    inspectionItems.add(item);
+    notifyListeners();
+    save();
+    return item;
+  }
+
+  void cycleInspectionStatus(String id) {
+    final idx = inspectionItems.indexWhere((c) => c.id == id);
+    if (idx < 0) return;
+    final curr = inspectionItems[idx];
+    switch (curr.status) {
+      case 'pending':
+        curr.status = 'pass';
+        break;
+      case 'pass':
+        curr.status = 'fail';
+        break;
+      default:
+        curr.status = 'pending';
+        break;
+    }
+    curr.updatedAt = _nowStamp();
+    notifyListeners();
+    save();
+  }
+
+  bool updateInspectionItem(
+    String id, {
+    String? phase,
+    String? title,
+    String? standard,
+    String? status,
+    String? remark,
+  }) {
+    final idx = inspectionItems.indexWhere((c) => c.id == id);
+    if (idx < 0) return false;
+    final c = inspectionItems[idx];
+    if (phase != null && phase.trim().isNotEmpty) c.phase = phase.trim();
+    if (title != null && title.trim().isNotEmpty) c.title = title.trim();
+    if (standard != null) c.standard = standard.trim();
+    if (status != null) c.status = status;
+    if (remark != null) c.remark = remark.trim();
+    c.updatedAt = _nowStamp();
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void deleteInspectionItem(String id) {
+    inspectionItems.removeWhere((c) => c.id == id);
+    notifyListeners();
+    save();
+  }
+
+  // --- Defect Tickets ---
+  List<DefectTicket> defectsForProject(String projectName) =>
+      defects.where((d) => d.project == projectName).toList(growable: false);
+
+  List<DefectTicket> get currentDefects => defectsForProject(activeProject);
+
+  DefectTicket addDefect({
+    required String title,
+    String locationTag = '',
+    String severity = 'medium',
+    String status = 'open',
+    String assignee = '',
+    String description = '',
+    String resolution = '',
+    String? linkedPinId,
+    List<String>? linkedPhotoIds,
+  }) {
+    final now = _nowStamp();
+    final ticket = DefectTicket(
+      id: 'def-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+      project: activeProject,
+      title: title.trim(),
+      locationTag: locationTag.trim(),
+      severity: severity,
+      status: status,
+      assignee: assignee.trim(),
+      description: description.trim(),
+      resolution: resolution.trim(),
+      linkedPinId: linkedPinId,
+      linkedPhotoIds: linkedPhotoIds,
+      createdAt: now,
+      updatedAt: now,
+    );
+    defects.insert(0, ticket);
+    notifyListeners();
+    save();
+    return ticket;
+  }
+
+  bool updateDefect(
+    String id, {
+    String? title,
+    String? locationTag,
+    String? severity,
+    String? status,
+    String? assignee,
+    String? description,
+    String? resolution,
+    String? linkedPinId,
+    List<String>? linkedPhotoIds,
+  }) {
+    final idx = defects.indexWhere((d) => d.id == id);
+    if (idx < 0) return false;
+    final d = defects[idx];
+    if (title != null && title.trim().isNotEmpty) d.title = title.trim();
+    if (locationTag != null) d.locationTag = locationTag.trim();
+    if (severity != null) d.severity = severity;
+    if (status != null) d.status = status;
+    if (assignee != null) d.assignee = assignee.trim();
+    if (description != null) d.description = description.trim();
+    if (resolution != null) d.resolution = resolution.trim();
+    if (linkedPinId != null) d.linkedPinId = linkedPinId;
+    if (linkedPhotoIds != null) d.linkedPhotoIds = List<String>.from(linkedPhotoIds);
+    d.updatedAt = _nowStamp();
+    notifyListeners();
+    save();
+    return true;
+  }
+
+  void advanceDefectStatus(String id) {
+    final idx = defects.indexWhere((d) => d.id == id);
+    if (idx < 0) return;
+    final d = defects[idx];
+    switch (d.status) {
+      case 'open':
+        d.status = 'in_progress';
+        break;
+      case 'in_progress':
+        d.status = 'verified';
+        break;
+      default:
+        d.status = 'open';
+        break;
+    }
+    d.updatedAt = _nowStamp();
+    notifyListeners();
+    save();
+  }
+
+  void deleteDefect(String id) {
+    defects.removeWhere((d) => d.id == id);
+    notifyListeners();
+    save();
+  }
+
+  // --- Signatures ---
+  SignatureRecord? signatureForProject(String projectName) => _projectSignatures[projectName];
+
+  SignatureRecord? get currentSignature => signatureForProject(activeProject);
+
+  void saveSignature({
+    required String signerName,
+    required String signerRole,
+    required List<List<List<double>>> strokes,
+  }) {
+    _projectSignatures[activeProject] = SignatureRecord(
+      project: activeProject,
+      signerName: signerName.trim().isEmpty ? '现场代表' : signerName.trim(),
+      signerRole: signerRole.trim().isEmpty ? '甲方代表' : signerRole.trim(),
+      signedAt: _nowStamp(),
+      strokes: strokes,
+    );
+    notifyListeners();
+    save();
+  }
+
+  void clearSignature() {
+    _projectSignatures.remove(activeProject);
+    notifyListeners();
+    save();
+  }
+
+  // --- Dashboard Health Summary ---
+  ProjectHealthSummary projectHealthSummary([String? projectName]) {
+    final proj = projectName ?? activeProject;
+    final projPhotos = photosForProject(proj);
+    final bp = _projectBlueprints[proj];
+    final projPins = bp?.pins ?? const <BlueprintPin>[];
+    final projRacks = rackUnits.where((r) => r.project == proj).toList();
+    final projChecks = inspectionItems.where((c) => c.project == proj).toList();
+    final projDefects = defects.where((d) => d.project == proj).toList();
+    final projFiles = files.where((f) => f.project == proj || f.isGlobal).toList();
+    final projTodos = notes.where((n) => n.isTodo && !n.done && (n.project.isEmpty || n.project == proj)).length;
+
+    return ProjectHealthSummary(
+      photoCount: projPhotos.length,
+      pinCount: projPins.length,
+      pinIssueCount: projPins.where((p) => p.status == 'issue' || p.category == 'defect').length,
+      rackUnitsCount: projRacks.length,
+      rackTotalU: projRacks.fold(0, (acc, r) => acc + r.heightU),
+      rackTotalWatts: projRacks.fold(0.0, (acc, r) => acc + r.powerWatts),
+      checklistTotal: projChecks.length,
+      checklistPassed: projChecks.where((c) => c.status == 'pass').length,
+      checklistFailed: projChecks.where((c) => c.status == 'fail').length,
+      openDefects: projDefects.where((d) => d.status != 'verified').length,
+      highDefects: projDefects.where((d) => d.status != 'verified' && d.severity == 'high').length,
+      pendingTodos: projTodos,
+      fileCount: projFiles.length,
+      signed: _projectSignatures.containsKey(proj),
+    );
+  }
+
+  /// Creates/switches to a rich showcase project illustrating all Future Vision capabilities.
+  void loadFutureDemoScenario() {
+    const demoName = '智慧园区三期 · 未来示范工程';
+    if (!projects.contains(demoName)) {
+      projects.add(demoName);
+    }
+    activeProject = demoName;
+
+    // Reset previous demo records cleanly so repeated clicks stay deterministic
+    photos.removeWhere((p) => p.project == demoName);
+    notes.removeWhere((n) => n.project == demoName);
+    files.removeWhere((f) => f.project == demoName && !f.isGlobal);
+    rackUnits.removeWhere((r) => r.project == demoName);
+    inspectionItems.removeWhere((c) => c.project == demoName);
+    defects.removeWhere((d) => d.project == demoName);
+    _projectBlueprints.remove(demoName);
+    _projectSignatures.remove(demoName);
+    _projectPhotoSeq[demoName] = 0;
+
+    // 1. Tree tag template
+    _projectTagData[demoName] = ProjectTagData(
+      activeTemplateKey: 'campus_demo',
+      tagTemplates: {
+        'campus_demo': TagTemplate(
+          name: '智慧园区弱电标准树',
+          levels: [
+            TagLevel(name: '楼栋'),
+            TagLevel(name: '区域'),
+            TagLevel(name: '设备'),
+            TagLevel(name: '状态', shared: true, sharedOptions: ['施工前', '安装中', '已验收', '待整改']),
+          ],
+          tree: [
+            TagNode(
+              name: 'A栋数据中心',
+              children: [
+                TagNode(name: '核心机房', children: [TagNode(name: 'A01总柜'), TagNode(name: 'UPS配电柜')]),
+                TagNode(name: '弱电井', children: [TagNode(name: '光纤ODF')]),
+              ],
+            ),
+            TagNode(
+              name: 'B栋研发楼',
+              children: [
+                TagNode(name: '3F开放办公区', children: [TagNode(name: '吸顶AP-01'), TagNode(name: 'POE交换机')]),
+                TagNode(name: '西门厅', children: [TagNode(name: '门禁读卡'), TagNode(name: '广角半球')]),
+              ],
+            ),
+          ],
+        ),
+      },
+      selectedTags: ['A栋数据中心', '核心机房', 'A01总柜', '已验收'],
+    );
+
+    // 2. Sample photo archive records
+    final samplePhotos = <List<String>>[
+      ['A栋数据中心', '核心机房', 'A01总柜', '已验收'],
+      ['A栋数据中心', '核心机房', 'UPS配电柜', '已验收'],
+      ['A栋数据中心', '弱电井', '光纤ODF', '安装中'],
+      ['B栋研发楼', '3F开放办公区', '吸顶AP-01', '已验收'],
+      ['B栋研发楼', '3F开放办公区', 'POE交换机', '待整改'],
+      ['B栋研发楼', '西门厅', '门禁读卡', '已验收'],
+    ];
+    final createdPhotoIds = <String>[];
+    for (final t in samplePhotos) {
+      final p = addPhoto(tagsOverride: t);
+      createdPhotoIds.add(p.id);
+    }
+
+    // 3. Blueprint floor plan + 6 connected pins
+    final bp = blueprintForProject(demoName);
+    bp.templateType = 'server_room';
+    bp.title = 'A栋核心机房 · 弱电点位拓扑图';
+    final coreSw = addBlueprintPin(
+      x: 0.48,
+      y: 0.44,
+      label: 'CORE-SW-01 核心交换机',
+      category: 'switch',
+      status: 'verified',
+      ip: '10.10.0.1',
+      note: '双机堆叠主备已就绪',
+      linkedPhotoIds: [createdPhotoIds[0]],
+    );
+    addBlueprintPin(
+      x: 0.24,
+      y: 0.28,
+      label: 'CAM-01 机房入口半球',
+      category: 'camera',
+      status: 'verified',
+      ip: '10.10.20.11',
+      uplinkPinId: coreSw.id,
+      note: '视角覆盖主门与门禁',
+      linkedPhotoIds: [createdPhotoIds[5]],
+    );
+    addBlueprintPin(
+      x: 0.74,
+      y: 0.26,
+      label: 'AP-01 值班区吸顶',
+      category: 'ap',
+      status: 'installed',
+      ip: '10.10.30.21',
+      uplinkPinId: coreSw.id,
+      note: 'Wi-Fi 6 实测 780Mbps',
+      linkedPhotoIds: [createdPhotoIds[3]],
+    );
+    addBlueprintPin(
+      x: 0.22,
+      y: 0.74,
+      label: 'ODF-A 光纤总配线',
+      category: 'fiber',
+      status: 'verified',
+      uplinkPinId: coreSw.id,
+      note: '24芯单模熔接完成，损耗 0.18dB',
+      linkedPhotoIds: [createdPhotoIds[2]],
+    );
+    addBlueprintPin(
+      x: 0.76,
+      y: 0.72,
+      label: 'ACS-02 精密空调侧门禁',
+      category: 'access',
+      status: 'installed',
+      ip: '10.10.40.12',
+      uplinkPinId: coreSw.id,
+      note: '刷卡+人脸联调通过',
+    );
+    final issuePin = addBlueprintPin(
+      x: 0.56,
+      y: 0.76,
+      label: 'POE-03 桥架松动点',
+      category: 'defect',
+      status: 'issue',
+      ip: '10.10.10.13',
+      uplinkPinId: coreSw.id,
+      note: '线缆下垂且标签脱落，需复扎',
+      linkedPhotoIds: [createdPhotoIds[4]],
+    );
+
+    // 4. 42U Rack elevation units
+    addRackUnit(
+      startU: 41,
+      heightU: 1,
+      name: 'ODF-24 光纤配线架',
+      category: 'odf',
+      vlan: 'Trunk',
+      powerWatts: 0,
+      portsUsed: 18,
+      portsTotal: 24,
+      status: 'ok',
+    );
+    addRackUnit(
+      startU: 39,
+      heightU: 2,
+      name: 'CE6881 核心汇聚交换机',
+      category: 'switch',
+      ip: '10.10.0.1',
+      vlan: 'MGMT/10-40',
+      powerWatts: 180,
+      portsUsed: 32,
+      portsTotal: 48,
+      status: 'ok',
+    );
+    addRackUnit(
+      startU: 37,
+      heightU: 1,
+      name: 'USG6555E 出口防火墙',
+      category: 'firewall',
+      ip: '10.10.0.254',
+      vlan: 'WAN/DMZ',
+      powerWatts: 95,
+      portsUsed: 8,
+      portsTotal: 12,
+      status: 'ok',
+    );
+    addRackUnit(
+      startU: 35,
+      heightU: 1,
+      name: '24口理线器',
+      category: 'cable_mgmt',
+      powerWatts: 0,
+      portsUsed: 0,
+      portsTotal: 0,
+      status: 'ok',
+    );
+    addRackUnit(
+      startU: 32,
+      heightU: 2,
+      name: 'NVR-64CH 存储录像机',
+      category: 'nvr',
+      ip: '10.10.20.5',
+      vlan: 'VLAN 20',
+      powerWatts: 160,
+      portsUsed: 2,
+      portsTotal: 4,
+      status: 'warn',
+      note: '7号盘位待插扩容硬盘',
+    );
+    addRackUnit(
+      startU: 28,
+      heightU: 2,
+      name: 'PoE 接入交换机 S5735',
+      category: 'switch',
+      ip: '10.10.10.13',
+      vlan: 'VLAN 10/30',
+      powerWatts: 310,
+      portsUsed: 21,
+      portsTotal: 24,
+      status: 'ok',
+    );
+    addRackUnit(
+      startU: 1,
+      heightU: 4,
+      name: 'UPS 10kVA 在线式电源',
+      category: 'ups',
+      ip: '10.10.0.200',
+      vlan: 'MGMT',
+      powerWatts: 220,
+      portsUsed: 2,
+      portsTotal: 2,
+      status: 'ok',
+      note: '电池组满电，续航约 45 分钟',
+    );
+
+    // 5. Inspection checklist items
+    final demoChecks = [
+      ['机房环境', '机柜垂直度与接地电阻复核', '实测 0.6Ω (< 1Ω)', 'pass'],
+      ['机房环境', 'UPS 断电双路切换演练', '切换延迟 0ms', 'pass'],
+      ['网络割接', '核心万兆光口误码与光衰', 'Rx -3.2dBm, CRC=0', 'pass'],
+      ['网络割接', 'VLAN 10/20/30/40 路由互通', 'ACL 隔离已验证', 'pass'],
+      ['网络割接', '禁用 Telnet 开启 SSHv2', '弱口令已全部替换', 'pass'],
+      ['布线工艺', 'A01 机柜跳线标签核对', '两端编码 100% 一致', 'pass'],
+      ['布线工艺', 'B栋弱电井桥架跨接接地', '缺 1 处铜编织带跨接', 'fail'],
+      ['安防监控', '球机/枪机 OSD 时间校时', 'NTP 同步误差 < 1s', 'pass'],
+      ['安防监控', 'NVR 90天存储容量复核', '需补齐 7 号盘位 8TB', 'fail'],
+      ['交付资料', '图纸/配置/报告汇总签收', '待复验完成后归档', 'pending'],
+    ];
+    for (final row in demoChecks) {
+      inspectionItems.add(
+        InspectionItem(
+          id: 'ins-${DateTime.now().millisecondsSinceEpoch}-${++_idCounter}',
+          project: demoName,
+          phase: row[0],
+          title: row[1],
+          standard: row[2],
+          status: row[3],
+          updatedAt: _nowStamp(),
+        ),
+      );
+    }
+
+    // 6. Defects
+    addDefect(
+      title: 'B栋3F桥架线缆下垂与标签脱落',
+      locationTag: 'B栋研发楼 / 3F开放办公区 / POE交换机',
+      severity: 'high',
+      status: 'open',
+      assignee: '李工（布线组）',
+      description: '3F 吊顶检修口上方 6 根六类跳线缺少扎带固定，且端口编号牌脱落。',
+      linkedPinId: issuePin.id,
+      linkedPhotoIds: [createdPhotoIds[4]],
+    );
+    addDefect(
+      title: 'NVR 7号盘位扩容硬盘尚未上架',
+      locationTag: 'A栋数据中心 / 核心机房',
+      severity: 'medium',
+      status: 'in_progress',
+      assignee: '王工（存储组）',
+      description: '8TB 监控级硬盘预计明日到货，装盘后重建 RAID5 校验。',
+    );
+    addDefect(
+      title: '弱电井桥架跨接接地线待补齐',
+      locationTag: 'A栋数据中心 / 弱电井',
+      severity: 'high',
+      status: 'open',
+      assignee: '赵工（电气组）',
+      description: '镀锌桥架连接处缺黄绿双色跨接铜线。',
+    );
+    addDefect(
+      title: '西门厅门禁备用电源提示音偏大',
+      locationTag: 'B栋研发楼 / 西门厅',
+      severity: 'low',
+      status: 'verified',
+      assignee: '陈工（安防组）',
+      description: '测试断电报警声响过大，已调低蜂鸣器阈值并复验正常。',
+      resolution: '已调整至 55dB 并复测 3 次通过',
+    );
+
+    // 7. Field Notes
+    addNote(
+      title: '核心设备管理地址与 VLAN 速查',
+      body: 'CORE-SW: 10.10.0.1/24 VLAN 10\nFW: 10.10.0.254/24\nNVR: 10.10.20.5/24 VLAN 20\n账号: ops_admin / Field#2026',
+      project: demoName,
+    );
+    addNote(
+      title: '明日割接回滚窗口确认',
+      body: '22:00 前完成核心配置快照导出，若 B栋连通异常立即回退至 v1.1 版本。',
+      isTodo: true,
+      project: demoName,
+    );
+    addNote(
+      title: '补齐 8TB 监控硬盘并拍铭牌照',
+      body: '上架后在 NVR 管理界面确认 RAID5 状态正常。',
+      isTodo: true,
+      project: demoName,
+    );
+    addNote(
+      title: '复核桥架接地跨接线并拍照闭环',
+      body: '整改完成后同步更新图纸点位状态为已验收。',
+      isTodo: true,
+      project: demoName,
+    );
+
+    // 8. Versioned Managed Files
+    final cfgFile = addManagedFile(
+      name: 'CORE-SW-01_运行配置.cfg',
+      project: demoName,
+      version: 'v1.0',
+      size: '48 KB',
+      note: '初始割接基线配置',
+    );
+    commitNewVersion(cfgFile.id, ver: 'v1.1', size: '52 KB', note: '补充 VLAN 30 无线隔离 ACL');
+    addManagedFile(
+      name: '智慧园区三期_点位竣工图.pdf',
+      project: demoName,
+      version: 'v2.0',
+      size: '3.8 MB',
+      note: '包含 A/B 栋最新调整点位',
+    );
+    addManagedFile(
+      name: '华为交换机SSH加固脚本.txt',
+      project: demoName,
+      isGlobal: false,
+      version: 'v1.0',
+      size: '6.2 KB',
+      note: '标准安全模板',
+    );
+
+    // 9. Sample Vector Signature
+    saveSignature(
+      signerName: '张总监',
+      signerRole: '甲方代表',
+      strokes: [
+        [
+          [0.14, 0.56], [0.22, 0.34], [0.26, 0.62], [0.34, 0.42], [0.42, 0.58],
+        ],
+        [
+          [0.48, 0.44], [0.58, 0.32], [0.60, 0.60], [0.70, 0.45], [0.82, 0.52],
+        ],
+      ],
+    );
+  }
+
+  /// Packages active project metrics, blueprint pins, rack units, checklist, and defects for Windows Hub sync.
+  Map<String, dynamic> buildProjectSnapshotPayload({String? reportMarkdown}) {
+    final summary = projectHealthSummary(activeProject);
+    final bp = currentBlueprint;
+    final tagDist = <String, int>{};
+    for (final p in currentProjectPhotos) {
+      final topTag = p.nonEmptyTags.isNotEmpty ? p.nonEmptyTags.first : '未分类';
+      tagDist[topTag] = (tagDist[topTag] ?? 0) + 1;
+    }
+
+    return {
+      'project': activeProject,
+      'deviceName': deviceName,
+      'appVersion': appVersion,
+      'syncedAt': _nowStamp(),
+      'summary': {
+        'readinessScore': (summary.readinessScore * 100).round(),
+        'photoCount': summary.photoCount,
+        'pinCount': summary.pinCount,
+        'pinIssueCount': summary.pinIssueCount,
+        'rackUnitsCount': summary.rackUnitsCount,
+        'rackTotalU': summary.rackTotalU,
+        'rackTotalWatts': summary.rackTotalWatts,
+        'checklistTotal': summary.checklistTotal,
+        'checklistPassed': summary.checklistPassed,
+        'checklistFailed': summary.checklistFailed,
+        'openDefects': summary.openDefects,
+        'highDefects': summary.highDefects,
+        'pendingTodos': summary.pendingTodos,
+        'fileCount': summary.fileCount,
+        'signed': summary.signed,
+      },
+      'tagDistribution': tagDist,
+      'blueprint': {
+        'title': bp.title,
+        'templateType': bp.templateType,
+        'pins': bp.pins.map((p) => p.toJson()).toList(),
+      },
+      'rackUnits': currentRackUnits.map((r) => r.toJson()).toList(),
+      'inspectionItems': currentInspectionItems.map((c) => c.toJson()).toList(),
+      'defects': currentDefects.map((d) => d.toJson()).toList(),
+      if (currentSignature != null)
+        'signature': {
+          'signerName': currentSignature!.signerName,
+          'signerRole': currentSignature!.signerRole,
+          'signedAt': currentSignature!.signedAt,
+        },
+      if (reportMarkdown != null && reportMarkdown.isNotEmpty) 'reportMarkdown': reportMarkdown,
+    };
+  }
 }
+
