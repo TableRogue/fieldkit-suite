@@ -9,10 +9,12 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 import '../models/models.dart';
 import '../services/file_storage_service.dart';
 import '../services/lan_service.dart';
+import '../services/native_bridge.dart';
 import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
 import 'files_screen.dart';
+import 'qr_scan_screen.dart';
 
 class LanScreen extends StatefulWidget {
   final AppState appState;
@@ -38,17 +40,17 @@ class _LanScreenState extends State<LanScreen> {
   bool _sendingText = false;
   bool _scanning = false;
   bool _hasScanned = false;
+  bool _promptingPin = false;
   String? _scanStatus;
   List<String> _localLanIps = const [];
   final Set<String> _onlineKeys = {};
+  final Map<String, bool> _managedExistsCache = {};
 
-  // Active upload/download/delete progress states
   String? _transferLabel;
-  double? _transferProgress; // 0.0..1.0 or null (indeterminate)
+  double? _transferProgress;
   final Set<String> _busyItemIds = {};
   final Set<String> _deletingItemIds = {};
 
-  // Live SSE sync state
   LanSseConnection? _sseConn;
   Timer? _sseReconnectTimer;
   String? _sseConnectedKey;
@@ -114,6 +116,11 @@ class _LanScreenState extends State<LanScreen> {
         if (!mounted) return;
         _refreshItems(silent: true);
       },
+      onAuthError: () {
+        if (!mounted) return;
+        _disconnectSse();
+        _promptPinForDevice(dev);
+      },
       onDisconnected: () {
         if (!mounted) return;
         setState(() => _sseOnline = false);
@@ -155,6 +162,63 @@ class _LanScreenState extends State<LanScreen> {
     return dev;
   }
 
+  Future<bool> _promptPinForDevice(LanDevice dev) async {
+    if (_promptingPin || !mounted) return false;
+    _promptingPin = true;
+    final pinCtrl = TextEditingController(text: dev.pin);
+    try {
+      final newPin = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('输入局域网配对码', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '「${dev.name}」已开启配对码保护，请输入 Windows 端显示的 PIN：',
+                style: const TextStyle(fontSize: 12.5, color: SketchColors.muted),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: pinCtrl,
+                autofocus: true,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+                decoration: const InputDecoration(
+                  labelText: '配对码 (PIN)',
+                  hintText: '例如 4829',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: SketchColors.lan),
+              onPressed: () => Navigator.pop(ctx, pinCtrl.text.trim()),
+              child: const Text('验证并保存'),
+            ),
+          ],
+        ),
+      );
+      if (newPin == null || newPin.isEmpty || !mounted) return false;
+      final idx = widget.appState.lanDevices.indexWhere(
+        (d) => d.ip == dev.ip && d.port == dev.port,
+      );
+      if (idx >= 0) {
+        widget.appState.updateLanDevicePin(idx, newPin);
+      }
+      _sseConnectedKey = null;
+      _connectSseForActiveDevice();
+      unawaited(_refreshItems(silent: true));
+      return true;
+    } finally {
+      pinCtrl.dispose();
+      _promptingPin = false;
+    }
+  }
+
   Future<void> _refreshItems({bool silent = false}) async {
     final dev = silent ? widget.appState.activeLanDevice : _requireDevice();
     if (dev == null) return;
@@ -165,8 +229,10 @@ class _LanScreenState extends State<LanScreen> {
       if (mounted) {
         setState(() => _onlineKeys.add(_deviceKey(dev)));
       }
+    } on LanAuthException {
+      if (mounted) await _promptPinForDevice(dev);
     } catch (_) {
-      if (!silent) {
+      if (!silent && mounted) {
         _toast('连接终端失败，请确认同一 Wi-Fi 且 Windows 端已启动');
       }
     } finally {
@@ -185,23 +251,25 @@ class _LanScreenState extends State<LanScreen> {
       final item = await _lan.sendText(
         dev,
         sender: widget.appState.deviceName,
+        senderId: widget.appState.deviceId,
         text: text,
       );
       _textCtrl.clear();
       widget.appState.prependLanItem(item);
+    } on LanAuthException {
+      if (mounted) await _promptPinForDevice(dev);
     } catch (_) {
-      _toast('发送失败：无法连接到 ${dev.baseUrl}');
+      if (mounted) _toast('发送失败：无法连接到 ${dev.baseUrl}');
     } finally {
       if (mounted) setState(() => _sendingText = false);
     }
   }
 
-  /// Top-right button: Pick one or multiple local files from phone storage and upload over LAN
   Future<void> _pickAndSendLocalFile() async {
     final dev = _requireDevice();
     if (dev == null) return;
     final pickedList = await FilePicker.pickFiles();
-    if (pickedList.isEmpty) return;
+    if (pickedList.isEmpty || !mounted) return;
 
     int okCount = 0;
     int failCount = 0;
@@ -223,6 +291,7 @@ class _LanScreenState extends State<LanScreen> {
             dev,
             file: file,
             sender: widget.appState.deviceName,
+            senderId: widget.appState.deviceId,
             project: widget.appState.activeProject,
             fileNameOverride: picked.name,
             onProgress: (sent, total) {
@@ -234,10 +303,14 @@ class _LanScreenState extends State<LanScreen> {
           );
           widget.appState.prependLanItem(item);
           okCount++;
+        } on LanAuthException {
+          if (mounted) await _promptPinForDevice(dev);
+          break;
         } catch (_) {
           failCount++;
         }
       }
+      if (!mounted) return;
       if (failCount == 0 && okCount > 0) {
         _toast(okCount == 1 ? '已发送：${pickedList.first.name}' : '已发送 $okCount 个文件');
       } else if (failCount > 0) {
@@ -275,8 +348,11 @@ class _LanScreenState extends State<LanScreen> {
         },
       );
       return saved;
+    } on LanAuthException {
+      if (mounted) await _promptPinForDevice(dev);
+      return null;
     } catch (_) {
-      _toast('下载失败：请检查与 Windows 端的连接');
+      if (mounted) _toast('下载失败：请检查与 Windows 端的连接');
       return null;
     } finally {
       if (mounted) {
@@ -291,22 +367,25 @@ class _LanScreenState extends State<LanScreen> {
 
   Future<void> _downloadAndSaveToManager(LanDevice dev, LanTransferItem item) async {
     final downloaded = await _downloadLanItemFile(dev, item);
-    if (downloaded == null) return;
+    if (downloaded == null || !mounted) return;
     final len = await downloaded.length();
     widget.appState.saveLanFileToManager(
       item,
       localPath: downloaded.path,
       sizeText: FileStorageService.formatBytes(len),
     );
-    _toast('已下载并存入文件管理：${item.fileName}');
+    if (mounted) _toast('已下载并存入文件管理：${item.fileName}');
   }
 
-  Future<void> _downloadAndShare(LanDevice dev, LanTransferItem item) async {
+  Future<void> _downloadAndOpen(LanDevice dev, LanTransferItem item) async {
     final downloaded = await _downloadLanItemFile(dev, item);
-    if (downloaded == null) return;
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(downloaded.path)], text: item.fileName ?? '局域网文件'),
-    );
+    if (downloaded == null || !mounted) return;
+    final opened = await NativeBridge.openFile(downloaded.path);
+    if (!opened && mounted) {
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(downloaded.path)], text: item.fileName ?? '局域网文件'),
+      );
+    }
   }
 
   Future<void> _confirmDeleteLanItem(LanDevice dev, LanTransferItem item) async {
@@ -327,23 +406,37 @@ class _LanScreenState extends State<LanScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     setState(() => _deletingItemIds.add(item.id));
     try {
       await _lan.deleteItem(dev, item.id);
       widget.appState.removeLanItem(item.id);
-      _toast('已删除记录');
+      if (mounted) _toast('已删除记录');
+    } on LanAuthException {
+      if (mounted) await _promptPinForDevice(dev);
     } catch (_) {
-      _toast('删除失败：请检查与 Windows 端的连接');
+      if (mounted) _toast('删除失败：请检查与 Windows 端的连接');
     } finally {
       if (mounted) setState(() => _deletingItemIds.remove(item.id));
     }
   }
 
-  /// Bottom-left button: Pick managed file from File Management (with search)
   Future<void> _openFileManagerPicker() async {
     final dev = _requireDevice();
     if (dev == null) return;
+    _managedExistsCache.clear();
+    for (final f in widget.appState.files) {
+      final path = f.headVersion.localPath;
+      if (path != null && path.isNotEmpty) {
+        try {
+          _managedExistsCache[path] = await File(path).exists();
+        } catch (_) {
+          _managedExistsCache[path] = false;
+        }
+      }
+    }
+    if (!mounted) return;
+
     String query = '';
     await showModalBottomSheet<void>(
       context: context,
@@ -385,7 +478,7 @@ class _LanScreenState extends State<LanScreen> {
                             itemBuilder: (_, i) {
                               final f = filtered[i];
                               final head = f.headVersion;
-                              final exists = head.localPath != null && File(head.localPath!).existsSync();
+                              final exists = head.localPath != null && (_managedExistsCache[head.localPath!] ?? false);
                               return SketchCard(
                                 radius: 13,
                                 borderColor: exists ? SketchColors.softLine : SketchColors.danger.withValues(alpha: 0.4),
@@ -406,40 +499,43 @@ class _LanScreenState extends State<LanScreen> {
                                   ),
                                   onTap: () async {
                                     Navigator.pop(ctx);
-                                    if (exists) {
-                                      setState(() {
-                                        _transferLabel = '正在上传：${f.name}';
-                                        _transferProgress = 0.0;
-                                      });
-                                      try {
-                                        final sent = await _lan.uploadFile(
-                                          dev,
-                                          file: File(head.localPath!),
-                                          sender: widget.appState.deviceName,
-                                          project: f.project,
-                                          version: f.currentVersion,
-                                          fileNameOverride: f.name,
-                                          onProgress: (sentBytes, total) {
-                                            if (!mounted) return;
-                                            setState(() {
-                                              _transferProgress = total > 0 ? (sentBytes / total).clamp(0.0, 1.0) : null;
-                                            });
-                                          },
-                                        );
-                                        widget.appState.prependLanItem(sent);
-                                        _toast('已发送 ${f.name} (${f.currentVersion})');
-                                      } catch (_) {
-                                        _toast('发送失败：请检查 Windows 终端连接');
-                                      } finally {
-                                        if (mounted) {
-                                          setState(() {
-                                            _transferLabel = null;
-                                            _transferProgress = null;
-                                          });
-                                        }
-                                      }
-                                    } else {
+                                    if (!exists) {
                                       _toast('该记录未绑定本地实体文件，请先导入文件');
+                                      return;
+                                    }
+                                    setState(() {
+                                      _transferLabel = '正在上传：${f.name}';
+                                      _transferProgress = 0.0;
+                                    });
+                                    try {
+                                      final sent = await _lan.uploadFile(
+                                        dev,
+                                        file: File(head.localPath!),
+                                        sender: widget.appState.deviceName,
+                                        senderId: widget.appState.deviceId,
+                                        project: f.project,
+                                        version: f.currentVersion,
+                                        fileNameOverride: f.name,
+                                        onProgress: (sentBytes, total) {
+                                          if (!mounted) return;
+                                          setState(() {
+                                            _transferProgress = total > 0 ? (sentBytes / total).clamp(0.0, 1.0) : null;
+                                          });
+                                        },
+                                      );
+                                      widget.appState.prependLanItem(sent);
+                                      if (mounted) _toast('已发送 ${f.name} (${f.currentVersion})');
+                                    } on LanAuthException {
+                                      if (mounted) await _promptPinForDevice(dev);
+                                    } catch (_) {
+                                      if (mounted) _toast('发送失败：请检查 Windows 终端连接');
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() {
+                                          _transferLabel = null;
+                                          _transferProgress = null;
+                                        });
+                                      }
                                     }
                                   },
                                 ),
@@ -462,6 +558,46 @@ class _LanScreenState extends State<LanScreen> {
         },
       ),
     );
+  }
+
+  Future<void> _scanQrAndConnect() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScanScreen()),
+    );
+    if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+    final endpoint = LanService.parseEndpoint(scanned, defaultPort: widget.appState.lanDefaultPort);
+    if (endpoint == null) {
+      _toast('未识别到有效的局域网地址：$scanned');
+      return;
+    }
+
+    final pingRes = await _lan.pingDeviceDetailed(
+      endpoint.host,
+      port: endpoint.port,
+      pin: endpoint.pin ?? '',
+    );
+    if (!mounted) return;
+    final dev = pingRes.device ??
+        LanDevice(
+          name: 'Windows 终端 (${endpoint.host})',
+          ip: endpoint.host,
+          port: endpoint.port,
+          pin: endpoint.pin ?? '',
+        );
+    widget.appState.addLanDevice(dev, select: true);
+    if (pingRes.device != null) {
+      setState(() => _onlineKeys.add(_deviceKey(dev)));
+    }
+    setState(() => _tab = 0);
+    if (pingRes.authRequired && dev.pin.isEmpty) {
+      await _promptPinForDevice(dev);
+    } else {
+      _connectSseForActiveDevice();
+      await _refreshItems();
+    }
+    if (mounted) {
+      _toast(pingRes.device != null ? '扫码已连接 ${dev.name}' : '已添加扫码地址（暂未连通，请确认同一 Wi-Fi）');
+    }
   }
 
   Future<void> _discoverDevices({bool autoTriggered = false}) async {
@@ -525,7 +661,7 @@ class _LanScreenState extends State<LanScreen> {
 
     if (!autoTriggered || found.isNotEmpty) {
       _toast(
-        found.isEmpty ? '未扫描到终端，请检查网络或使用「手动 IP」' : '发现 ${found.length} 台在线局域网终端',
+        found.isEmpty ? '未扫描到终端，请检查网络或使用「扫码连接 / 手动 IP」' : '发现 ${found.length} 台在线局域网终端',
       );
     }
   }
@@ -540,8 +676,10 @@ class _LanScreenState extends State<LanScreen> {
   Future<void> _addManualDevice() async {
     final ipCtrl = TextEditingController();
     final portCtrl = TextEditingController(text: '${widget.appState.lanDefaultPort}');
+    final pinCtrl = TextEditingController();
     final prefix = _subnetPrefixHint();
     bool probing = false;
+    String? dialogError;
 
     final result = await showDialog<LanDevice?>(
       context: context,
@@ -554,86 +692,139 @@ class _LanScreenState extends State<LanScreen> {
             final defaultPort = int.tryParse(portCtrl.text.trim()) ?? widget.appState.lanDefaultPort;
             final endpoint = LanService.parseEndpoint(rawIp, defaultPort: defaultPort);
             if (endpoint == null) {
-              _toast('地址格式无效，请输入如 192.168.1.100');
+              setDialogState(() => dialogError = '地址格式无效，请输入如 192.168.1.100');
               return;
             }
-            setDialogState(() => probing = true);
-            final probed = await _lan.pingDevice(endpoint.host, port: endpoint.port);
-            final dev = probed ?? LanDevice(name: 'Windows 终端 (${endpoint.host})', ip: endpoint.host, port: endpoint.port);
+            final effectivePin = pinCtrl.text.trim().isNotEmpty ? pinCtrl.text.trim() : (endpoint.pin ?? '');
+            if (endpoint.pin != null && pinCtrl.text.trim().isEmpty) {
+              pinCtrl.text = endpoint.pin!;
+            }
+            setDialogState(() {
+              probing = true;
+              dialogError = null;
+            });
+            final pingRes = await _lan.pingDeviceDetailed(
+              endpoint.host,
+              port: endpoint.port,
+              pin: effectivePin,
+            );
+            if (!ctx.mounted) return;
+            if (pingRes.authRequired && effectivePin.isEmpty) {
+              setDialogState(() {
+                probing = false;
+                dialogError = '该终端已开启配对码保护，请输入 Windows 端显示的 PIN';
+              });
+              return;
+            }
+            final dev = pingRes.device ??
+                LanDevice(
+                  name: 'Windows 终端 (${endpoint.host})',
+                  ip: endpoint.host,
+                  port: endpoint.port,
+                  pin: effectivePin,
+                );
             widget.appState.addLanDevice(dev, select: true);
-            if (probed != null && mounted) {
+            if (pingRes.device != null && mounted) {
               setState(() => _onlineKeys.add(_deviceKey(dev)));
             }
-            if (ctx.mounted) {
-              Navigator.pop(ctx, probed != null ? dev : null);
+            Navigator.pop(ctx, pingRes.device != null ? dev : null);
+            if (mounted) {
+              _toast(pingRes.device != null ? '已连通 ${dev.name}' : '已添加终端地址（暂未连通，请确认 Windows 端已启动且防火墙已放行）');
             }
-            _toast(probed != null ? '已连通 ${dev.name}' : '已添加终端地址（暂未连通，请确认 Windows 端已启动且防火墙已放行）');
           }
 
           return AlertDialog(
             title: const Text('手动连接 Windows 终端', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: ipCtrl,
-                  autofocus: true,
-                  keyboardType: TextInputType.url,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => submit(),
-                  decoration: const InputDecoration(
-                    labelText: '局域网 IP 或完整地址',
-                    hintText: '如 192.168.1.100 或 http://192.168.1.100:8765',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.content_paste, size: 14, color: SketchColors.lan),
-                      label: const Text('粘贴地址', style: TextStyle(fontSize: 12)),
-                      onPressed: () async {
-                        final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                        final text = clip?.text?.trim() ?? '';
-                        if (text.isNotEmpty) {
-                          ipCtrl.text = text;
-                          ipCtrl.selection = TextSelection.collapsed(offset: text.length);
-                        }
-                      },
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: ipCtrl,
+                    autofocus: true,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.next,
+                    onChanged: (v) {
+                      final parsed = LanService.parseEndpoint(v, defaultPort: widget.appState.lanDefaultPort);
+                      if (parsed?.pin != null && pinCtrl.text.trim().isEmpty) {
+                        pinCtrl.text = parsed!.pin!;
+                      }
+                      if (dialogError != null) setDialogState(() => dialogError = null);
+                    },
+                    decoration: const InputDecoration(
+                      labelText: '局域网 IP 或完整地址',
+                      hintText: '如 192.168.1.100 或含 ?pin= 的地址',
                     ),
-                    if (prefix != null)
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
                       ActionChip(
-                        avatar: const Icon(Icons.lan_outlined, size: 14, color: SketchColors.lan),
-                        label: Text('填入 $prefix', style: const TextStyle(fontSize: 12)),
-                        onPressed: () {
-                          ipCtrl.text = prefix;
-                          ipCtrl.selection = TextSelection.collapsed(offset: prefix.length);
+                        avatar: const Icon(Icons.content_paste, size: 14, color: SketchColors.lan),
+                        label: const Text('粘贴地址', style: TextStyle(fontSize: 12)),
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          final text = clip?.text?.trim() ?? '';
+                          if (text.isNotEmpty) {
+                            ipCtrl.text = text;
+                            ipCtrl.selection = TextSelection.collapsed(offset: text.length);
+                            final parsed = LanService.parseEndpoint(text, defaultPort: widget.appState.lanDefaultPort);
+                            if (parsed?.pin != null) {
+                              pinCtrl.text = parsed!.pin!;
+                            }
+                          }
                         },
                       ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: portCtrl,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => submit(),
-                  decoration: const InputDecoration(labelText: '端口（完整地址含端口时自动覆盖）'),
-                ),
-                if (probing) ...[
-                  const SizedBox(height: 12),
-                  const Row(
-                    children: [
-                      NestedSquareLoader(size: 18, strokeWidth: 2.0),
-                      SizedBox(width: 10),
-                      Text('正在测试连接...', style: TextStyle(fontSize: 12, color: SketchColors.muted)),
+                      if (prefix != null)
+                        ActionChip(
+                          avatar: const Icon(Icons.lan_outlined, size: 14, color: SketchColors.lan),
+                          label: Text('填入 $prefix', style: const TextStyle(fontSize: 12)),
+                          onPressed: () {
+                            ipCtrl.text = prefix;
+                            ipCtrl.selection = TextSelection.collapsed(offset: prefix.length);
+                          },
+                        ),
                     ],
                   ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: portCtrl,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: '端口（完整地址含端口时自动覆盖）'),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: pinCtrl,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => submit(),
+                    onChanged: (_) {
+                      if (dialogError != null) setDialogState(() => dialogError = null);
+                    },
+                    decoration: const InputDecoration(
+                      labelText: '配对码 PIN（可选，终端启用鉴权时必填）',
+                      hintText: '查看 Windows 端窗口显示的 4 位配对码',
+                    ),
+                  ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(dialogError!, style: const TextStyle(fontSize: 12, color: SketchColors.danger)),
+                  ],
+                  if (probing) ...[
+                    const SizedBox(height: 12),
+                    const Row(
+                      children: [
+                        NestedSquareLoader(size: 18, strokeWidth: 2.0),
+                        SizedBox(width: 10),
+                        Text('正在测试连接...', style: TextStyle(fontSize: 12, color: SketchColors.muted)),
+                      ],
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
             actions: [
               TextButton(onPressed: probing ? null : () => Navigator.pop(ctx), child: const Text('取消')),
@@ -649,6 +840,7 @@ class _LanScreenState extends State<LanScreen> {
     );
     ipCtrl.dispose();
     portCtrl.dispose();
+    pinCtrl.dispose();
 
     if (result != null && mounted) {
       setState(() => _tab = 0);
@@ -673,7 +865,7 @@ class _LanScreenState extends State<LanScreen> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true && mounted) {
       _onlineKeys.remove(_deviceKey(dev));
       widget.appState.deleteLanDevice(index);
       _disconnectSse();
@@ -764,7 +956,6 @@ class _LanScreenState extends State<LanScreen> {
 
     return Column(
       children: [
-        // Top Connected Device Bar (always tappable to switch devices)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: SketchCard(
@@ -802,7 +993,7 @@ class _LanScreenState extends State<LanScreen> {
                       ),
                       if (dev != null)
                         Text(
-                          dev.baseUrl,
+                          '${dev.baseUrl}${dev.pin.isNotEmpty ? ' · 已配对' : ''}',
                           style: const TextStyle(fontSize: 11, color: SketchColors.muted, fontFamily: 'monospace'),
                         ),
                     ],
@@ -821,7 +1012,6 @@ class _LanScreenState extends State<LanScreen> {
           ),
         ),
 
-        // Transfer Progress Banner (Loader 4)
         if (_transferLabel != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -833,7 +1023,6 @@ class _LanScreenState extends State<LanScreen> {
             ),
           ),
 
-        // Items List with Pull-to-Refresh
         Expanded(
           child: RefreshIndicator(
             color: SketchColors.lan,
@@ -858,16 +1047,15 @@ class _LanScreenState extends State<LanScreen> {
                     separatorBuilder: (_, __) => const SizedBox(height: 11),
                     itemBuilder: (context, i) {
                       final it = items[i];
-                      final isSelf = it.sender == widget.appState.deviceName ||
-                          it.sender.contains('小华手机') ||
-                          it.sender.contains('Android') ||
-                          it.sender.contains('iPhone');
+                      final isSelf = (it.senderId != null && it.senderId!.isNotEmpty)
+                          ? it.senderId == widget.appState.deviceId
+                          : it.sender == widget.appState.deviceName;
                       final isSaved = it.savedToFiles || widget.appState.isLanItemSaved(it.id);
                       final isBusy = _busyItemIds.contains(it.id);
                       final isDeleting = _deletingItemIds.contains(it.id);
 
                       return SketchCard(
-                        color: isSelf ? SketchColors.surface : SketchColors.surface,
+                        color: SketchColors.surface,
                         borderColor: isSelf ? SketchColors.lan : SketchColors.stroke,
                         accentStripeColor: isSelf ? SketchColors.lan : SketchColors.notes,
                         padding: const EdgeInsets.all(12),
@@ -884,7 +1072,7 @@ class _LanScreenState extends State<LanScreen> {
                                     border: isSelf ? null : Border.all(color: SketchColors.notes, width: 1.0),
                                   ),
                                   child: Text(
-                                    isSelf ? '本机发出' : '终端发来',
+                                    isSelf ? '本机发出' : '远端发来',
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
@@ -936,10 +1124,10 @@ class _LanScreenState extends State<LanScreen> {
                                 children: [
                                   if (dev != null)
                                     OutlinedButton.icon(
-                                      onPressed: isBusy ? null : () => _downloadAndShare(dev, it),
+                                      onPressed: isBusy ? null : () => _downloadAndOpen(dev, it),
                                       icon: isBusy
                                           ? const NestedSquareLoader(size: 14, strokeWidth: 1.7)
-                                          : const Icon(Icons.download_outlined, size: 16, color: SketchColors.lan),
+                                          : const Icon(Icons.open_in_new_rounded, size: 16, color: SketchColors.lan),
                                       label: const Text('下载 / 打开', style: TextStyle(fontSize: 12)),
                                     ),
                                   if (dev != null)
@@ -987,7 +1175,6 @@ class _LanScreenState extends State<LanScreen> {
           ),
         ),
 
-        // Multi-line Input Bar with SafeArea
         Container(
           decoration: const BoxDecoration(
             color: SketchColors.surface,
@@ -1047,27 +1234,36 @@ class _LanScreenState extends State<LanScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 44),
-                  backgroundColor: SketchColors.lan,
-                ),
-                onPressed: _scanning ? null : () => _discoverDevices(),
-                icon: _scanning
-                    ? const NestedSquareLoader(
-                        size: 16,
-                        outerColor: Colors.white,
-                        innerColor: SketchColors.notesSoft,
-                        strokeWidth: 1.8,
-                      )
-                    : const Icon(Icons.radar, size: 18),
-                label: Text(_scanning ? '正在扫描...' : '扫描局域网终端'),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                backgroundColor: SketchColors.lan,
               ),
+              onPressed: _scanning ? null : () => _discoverDevices(),
+              icon: _scanning
+                  ? const NestedSquareLoader(
+                      size: 16,
+                      outerColor: Colors.white,
+                      innerColor: SketchColors.notesSoft,
+                      strokeWidth: 1.8,
+                    )
+                  : const Icon(Icons.radar, size: 18),
+              label: Text(_scanning ? '正在扫描...' : '扫描局域网终端'),
             ),
-            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                backgroundColor: SketchColors.notesSoft,
+                foregroundColor: SketchColors.notes,
+              ),
+              onPressed: _scanQrAndConnect,
+              icon: const Icon(Icons.qr_code_scanner, size: 18),
+              label: const Text('扫码连接'),
+            ),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
               onPressed: _addManualDevice,
@@ -1122,7 +1318,7 @@ class _LanScreenState extends State<LanScreen> {
                   '1. 确认 Windows 端已运行「小华实施」局域网终端\n'
                   '2. 手机与电脑连接同一 Wi-Fi 或同一热点（手机热点/电脑热点均可）\n'
                   '3. 若 Windows 弹出防火墙提示，请勾选允许访问专用/公用网络\n'
-                  '4. 也可点击「手动 IP」一键粘贴电脑端地址，或用手机浏览器扫电脑端二维码直连',
+                  '4. 推荐点击「扫码连接」直接扫描电脑端二维码（自动带入配对码 PIN），或用「手动 IP」连接',
                   style: TextStyle(fontSize: 12, height: 1.65, color: SketchColors.muted),
                 ),
               ],
@@ -1151,7 +1347,7 @@ class _LanScreenState extends State<LanScreen> {
                   minLeadingWidth: 16,
                   title: Text(devices[i].name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                   subtitle: Text(
-                    '${devices[i].baseUrl}${_onlineKeys.contains(_deviceKey(devices[i])) ? ' · 在线' : ''}',
+                    '${devices[i].baseUrl}${devices[i].pin.isNotEmpty ? ' · 已配对' : ''}${_onlineKeys.contains(_deviceKey(devices[i])) ? ' · 在线' : ''}',
                     style: const TextStyle(fontSize: 12, color: SketchColors.muted, fontFamily: 'monospace'),
                   ),
                   trailing: Row(

@@ -517,6 +517,7 @@ class PhotoItem {
   final String timestamp;
   final String dateCompact;
   final String? localPath;
+  final String? originalPath;
   final int? seqNo;
 
   PhotoItem({
@@ -526,6 +527,7 @@ class PhotoItem {
     required this.timestamp,
     required this.dateCompact,
     this.localPath,
+    this.originalPath,
     this.seqNo,
   });
 
@@ -568,6 +570,8 @@ class PhotoItem {
     String? project,
     List<String>? tags,
     String? localPath,
+    String? originalPath,
+    bool clearOriginalPath = false,
     int? seqNo,
   }) =>
       PhotoItem(
@@ -577,6 +581,7 @@ class PhotoItem {
         timestamp: timestamp,
         dateCompact: dateCompact,
         localPath: localPath ?? this.localPath,
+        originalPath: clearOriginalPath ? null : (originalPath ?? this.originalPath),
         seqNo: seqNo ?? this.seqNo,
       );
 
@@ -587,6 +592,7 @@ class PhotoItem {
         'timestamp': timestamp,
         'dateCompact': dateCompact,
         'localPath': localPath,
+        if (originalPath != null) 'originalPath': originalPath,
         if (seqNo != null) 'seqNo': seqNo,
       };
 
@@ -597,6 +603,7 @@ class PhotoItem {
         timestamp: j['timestamp'].toString(),
         dateCompact: j['dateCompact'].toString(),
         localPath: j['localPath']?.toString(),
+        originalPath: j['originalPath']?.toString(),
         seqNo: (j['seqNo'] as num?)?.toInt(),
       );
 }
@@ -752,21 +759,42 @@ class LanDevice {
   final String name;
   final String ip;
   final int port;
+  final String pin;
 
-  const LanDevice({required this.name, required this.ip, this.port = 8765});
+  const LanDevice({
+    required this.name,
+    required this.ip,
+    this.port = 8765,
+    this.pin = '',
+  });
 
   String get baseUrl => 'http://$ip:$port';
+
+  LanDevice copyWith({
+    String? name,
+    String? ip,
+    int? port,
+    String? pin,
+  }) =>
+      LanDevice(
+        name: name ?? this.name,
+        ip: ip ?? this.ip,
+        port: port ?? this.port,
+        pin: pin ?? this.pin,
+      );
 
   Map<String, dynamic> toJson() => {
         'name': name,
         'ip': ip,
         'port': port,
+        if (pin.isNotEmpty) 'pin': pin,
       };
 
   factory LanDevice.fromJson(Map<String, dynamic> j) => LanDevice(
         name: j['name']?.toString() ?? 'Windows 终端',
         ip: j['ip']?.toString() ?? '',
         port: (j['port'] as num?)?.toInt() ?? 8765,
+        pin: j['pin']?.toString() ?? '',
       );
 }
 
@@ -774,6 +802,7 @@ class LanTransferItem {
   final String id;
   final String kind; // "text" | "file"
   final String sender;
+  final String? senderId;
   final String? text;
   final String? fileName;
   final String? sizeText;
@@ -786,6 +815,7 @@ class LanTransferItem {
     required this.id,
     required this.kind,
     required this.sender,
+    this.senderId,
     this.text,
     this.fileName,
     this.sizeText,
@@ -799,6 +829,7 @@ class LanTransferItem {
         id: j['id'].toString(),
         kind: j['kind'].toString(),
         sender: j['sender']?.toString() ?? '终端',
+        senderId: j['senderId']?.toString(),
         text: j['text']?.toString(),
         fileName: j['fileName']?.toString(),
         sizeText: j['sizeText']?.toString(),

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -5,6 +7,66 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
+
+/// Bounded FIFO background queue that prevents bursting dozens of full-resolution
+/// image decode/crop/watermark isolates simultaneously (avoids Android OOM).
+class PhotoProcessingQueue {
+  PhotoProcessingQueue({this.maxConcurrent = 2});
+
+  static final PhotoProcessingQueue instance = PhotoProcessingQueue(maxConcurrent: 2);
+
+  final int maxConcurrent;
+  final Queue<Future<void> Function()> _queue = Queue<Future<void> Function()>();
+  int _activeCount = 0;
+  Completer<void>? _idleCompleter;
+
+  int get activeCount => _activeCount;
+  int get pendingCount => _queue.length;
+  int get totalCount => _activeCount + _queue.length;
+
+  Future<void> enqueue(Future<void> Function() task) {
+    final done = Completer<void>();
+    _idleCompleter ??= Completer<void>();
+
+    _queue.add(() async {
+      try {
+        await task();
+      } catch (_) {
+      } finally {
+        if (!done.isCompleted) done.complete();
+      }
+    });
+    _pump();
+    return done.future;
+  }
+
+  void _pump() {
+    while (_activeCount < maxConcurrent && _queue.isNotEmpty) {
+      final job = _queue.removeFirst();
+      _activeCount++;
+      job().whenComplete(() {
+        _activeCount--;
+        if (_queue.isNotEmpty) {
+          _pump();
+        } else if (_activeCount == 0) {
+          final idle = _idleCompleter;
+          _idleCompleter = null;
+          if (idle != null && !idle.isCompleted) {
+            idle.complete();
+          }
+        }
+      });
+    }
+  }
+
+  Future<void> waitAll() {
+    if (_activeCount == 0 && _queue.isEmpty) {
+      return Future.value();
+    }
+    _idleCompleter ??= Completer<void>();
+    return _idleCompleter!.future;
+  }
+}
 
 class WatermarkOverlayData {
   final int width;
@@ -116,8 +178,6 @@ Future<void> moveCapturedFileFast({
 }
 
 /// Top-level entry point for running photo copy/crop in a background isolate.
-/// Keeping this top-level guarantees no Widget/State/CameraController references
-/// are captured in the isolate closure.
 Future<void> saveAndCropPhotoInIsolate({
   required String rawPath,
   required String destPath,
@@ -127,25 +187,43 @@ Future<void> saveAndCropPhotoInIsolate({
   return Isolate.run(() => _saveAndCropPhotoSync(rawPath, destPath, targetAspectRatio, jpegQuality));
 }
 
-/// Atomically crops an already-saved JPEG in place in a background isolate,
-/// writing to a temporary file first and renaming over [filePath] so readers
-/// never observe a partially written file.
+/// Atomically crops an already-saved JPEG in place in a background isolate.
 Future<bool> cropPhotoInPlaceInIsolate({
   required String filePath,
   required double targetAspectRatio,
   int jpegQuality = 88,
 }) {
-  return processPhotoInPlaceInIsolate(
-    filePath: filePath,
+  return processPhotoInIsolate(
+    sourcePath: filePath,
+    destPath: filePath,
     targetAspectRatio: targetAspectRatio,
     jpegQuality: jpegQuality,
   );
 }
 
-/// Atomically crops and/or burns a watermark overlay into an already-saved JPEG
-/// inside a background isolate.
+/// Atomically crops and/or burns a watermark overlay into an already-saved JPEG in place.
 Future<bool> processPhotoInPlaceInIsolate({
   required String filePath,
+  double? targetAspectRatio,
+  WatermarkOverlayData? watermarkOverlay,
+  List<String>? fallbackWatermarkLines,
+  int jpegQuality = 88,
+}) {
+  return processPhotoInIsolate(
+    sourcePath: filePath,
+    destPath: filePath,
+    targetAspectRatio: targetAspectRatio,
+    watermarkOverlay: watermarkOverlay,
+    fallbackWatermarkLines: fallbackWatermarkLines,
+    jpegQuality: jpegQuality,
+  );
+}
+
+/// Reads from [sourcePath] (typically an un-watermarked original), applies optional crop and
+/// watermark overlay in a background isolate, and atomically replaces [destPath].
+Future<bool> processPhotoInIsolate({
+  required String sourcePath,
+  required String destPath,
   double? targetAspectRatio,
   WatermarkOverlayData? watermarkOverlay,
   List<String>? fallbackWatermarkLines,
@@ -158,8 +236,9 @@ Future<bool> processPhotoInPlaceInIsolate({
   final quality = jpegQuality.clamp(60, 100);
 
   return Isolate.run(
-    () => _processPhotoInPlaceSync(
-      filePath,
+    () => _processPhotoSync(
+      sourcePath,
+      destPath,
       targetAspectRatio,
       overlayW,
       overlayH,
@@ -194,8 +273,9 @@ void _saveAndCropPhotoSync(String rawPath, String destPath, double? targetAspect
   }
 }
 
-bool _processPhotoInPlaceSync(
-  String filePath,
+bool _processPhotoSync(
+  String sourcePath,
+  String destPath,
   double? targetAspectRatio,
   int overlayW,
   int overlayH,
@@ -208,11 +288,12 @@ bool _processPhotoInPlaceSync(
   final hasFallbackText = !hasOverlay && fallbackLines != null && fallbackLines.any((e) => e.trim().isNotEmpty);
   if (!hasCrop && !hasOverlay && !hasFallbackText) return false;
 
-  final file = File(filePath);
-  if (!file.existsSync()) return false;
+  final srcFile = File(sourcePath);
+  if (!srcFile.existsSync()) return false;
 
+  final tmpPath = '$destPath.crop.tmp';
   try {
-    final bytes = file.readAsBytesSync();
+    final bytes = srcFile.readAsBytesSync();
     final processed = _processJpegBytes(
       bytes,
       targetAspectRatio: targetAspectRatio,
@@ -224,14 +305,15 @@ bool _processPhotoInPlaceSync(
     );
     if (processed == null) return false;
 
-    final tmpPath = '$filePath.crop.tmp';
+    final destFile = File(destPath);
+    destFile.parent.createSync(recursive: true);
     final tmpFile = File(tmpPath);
     tmpFile.writeAsBytesSync(processed, flush: true);
-    tmpFile.renameSync(filePath);
+    tmpFile.renameSync(destPath);
     return true;
   } catch (_) {
     try {
-      final tmpFile = File('$filePath.crop.tmp');
+      final tmpFile = File(tmpPath);
       if (tmpFile.existsSync()) tmpFile.deleteSync();
     } catch (_) {}
     return false;
@@ -290,7 +372,6 @@ List<int>? _processJpegBytes(
       order: img.ChannelOrder.rgba,
     );
 
-    // Scale badge proportionally to photo dimensions so it stays legible across resolutions
     final minDim = work.width < work.height ? work.width : work.height;
     final targetScale = (minDim / 1080.0).clamp(0.45, 2.2);
     int scaledW = (overlayW * targetScale).round();

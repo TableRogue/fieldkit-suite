@@ -24,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   StorageSummary? _storage;
   bool _loadingStorage = false;
   bool _clearingExports = false;
+  bool _clearingOriginals = false;
   bool _exportingBackup = false;
   bool _importingBackup = false;
 
@@ -101,7 +102,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     ctrl.dispose();
-    if (res != null && res.trim().isNotEmpty) {
+    if (res != null && res.trim().isNotEmpty && mounted) {
       widget.appState.updateSettings(deviceName: res.trim());
       _toast('已更新本机名称');
     }
@@ -128,7 +129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     ctrl.dispose();
-    if (res != null && res.trim().isNotEmpty) {
+    if (res != null && res.trim().isNotEmpty && mounted) {
       final p = int.tryParse(res.trim());
       if (p == null || p < 1 || p > 65535) {
         _toast('端口无效，请输入 1 ~ 65535');
@@ -159,51 +160,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     ctrl.dispose();
-    if (res != null) {
+    if (res != null && mounted) {
       widget.appState.updateSettings(watermarkCustomText: res.trim());
       _toast('已更新水印附注');
     }
   }
 
-  Future<void> _exportBackup() async {
+  Future<void> _exportCompleteZipBackup() async {
     if (_exportingBackup) return;
     setState(() => _exportingBackup = true);
     try {
       final jsonStr = widget.appState.exportFullBackupJson();
-      final f = await _exportService.exportFullBackupFile(jsonStr);
+      final f = await _exportService.exportCompleteBackupZip(stateJson: jsonStr);
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(f.path)], text: '小华实施 全量配置与记录备份'),
+        ShareParams(files: [XFile(f.path)], text: '小华实施 完整数据备份（含照片与文件实体）'),
       );
       await _refreshStorage();
     } catch (e) {
-      _toast('导出备份失败：$e');
+      _toast('导出完整备份失败：$e');
     } finally {
       if (mounted) setState(() => _exportingBackup = false);
     }
   }
 
-  Future<void> _importBackup() async {
+  Future<void> _importCompleteZipBackup() async {
     if (_importingBackup) return;
-    final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['json']);
-    if (picked == null || picked.path == null) return;
-    if (!mounted) return;
+    final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['zip']);
+    if (picked == null || picked.path == null || !mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('从备份恢复数据', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        content: Text('将从「${picked.name}」恢复项目、标签模板、便签、文件目录及设备配置，并覆盖当前配置，是否继续？'),
+        title: const Text('从完整备份恢复', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        content: Text('将从「${picked.name}」解压恢复全部照片、文件实体、标签模板、便签与设备配置，并覆盖当前状态，是否继续？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认恢复')),
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    setState(() => _importingBackup = true);
+    try {
+      final rewrittenJson = await _exportService.importCompleteBackupZip(File(picked.path!));
+      widget.appState.importFullBackupJson(rewrittenJson);
+      await _refreshStorage();
+      _toast('已成功恢复完整备份与实体文件');
+    } catch (e) {
+      _toast('恢复失败：$e');
+    } finally {
+      if (mounted) setState(() => _importingBackup = false);
+    }
+  }
+
+  Future<void> _exportJsonConfigBackup() async {
+    if (_exportingBackup) return;
+    setState(() => _exportingBackup = true);
+    try {
+      final jsonStr = widget.appState.exportFullBackupJson();
+      final f = await _exportService.exportFullBackupFile(jsonStr);
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(f.path)], text: '小华实施 配置与记录备份（不含照片与文件实体）'),
+      );
+      await _refreshStorage();
+    } catch (e) {
+      _toast('导出配置备份失败：$e');
+    } finally {
+      if (mounted) setState(() => _exportingBackup = false);
+    }
+  }
+
+  Future<void> _importJsonConfigBackup() async {
+    if (_importingBackup) return;
+    final picked = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['json']);
+    if (picked == null || picked.path == null || !mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('从配置备份恢复', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        content: Text('将从「${picked.name}」恢复项目、标签模板、便签与设备配置（不含照片与文件实体），并覆盖当前配置，是否继续？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认恢复')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
     setState(() => _importingBackup = true);
     try {
       final raw = await File(picked.path!).readAsString();
       widget.appState.importFullBackupJson(raw);
-      _toast('已成功恢复备份数据');
+      _toast('已成功恢复配置与记录');
     } catch (e) {
       _toast('恢复失败：$e');
     } finally {
@@ -223,6 +269,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _clearPhotoOriginals() async {
+    if (_clearingOriginals) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清理水印原图缓存', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        content: const Text('已归档的带水印照片会完整保留，仅删除用于拍后改标签重绘水印的无水印原图副本，是否继续？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认清理')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearingOriginals = true);
+    try {
+      final count = await FileStorageService.clearPhotoOriginals();
+      widget.appState.clearPhotoOriginalRefs();
+      await _refreshStorage();
+      _toast(count > 0 ? '已清理 $count 张原图缓存' : '暂无可清理的水印原图缓存');
+    } finally {
+      if (mounted) setState(() => _clearingOriginals = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = widget.appState;
@@ -231,7 +302,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
-            // Branded Header
             Padding(
               padding: const EdgeInsets.only(bottom: 14),
               child: Row(
@@ -274,7 +344,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
 
-            // Section 1: Project & LAN
             _sectionTitle('项目与局域网', SketchColors.lan),
             _card(
               accent: SketchColors.lan,
@@ -330,7 +399,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Section 2: Camera & Watermark
             _sectionTitle('拍照与水印', SketchColors.photo),
             _card(
               accent: SketchColors.photo,
@@ -391,7 +459,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Section 3: Storage & Backup
             _sectionTitle('存储空间与数据备份', SketchColors.notes),
             _card(
               accent: SketchColors.notes,
@@ -402,9 +469,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ? Text(_loadingStorage ? '正在统计...' : '点击刷新统计', style: const TextStyle(fontSize: 12, color: SketchColors.muted))
                       : Text(
                           '照片 ${FileStorageService.formatBytes(_storage!.photoBytes)} (${_storage!.photoFiles}) · '
+                          '原图缓存 ${FileStorageService.formatBytes(_storage!.originalPhotoBytes)} (${_storage!.originalPhotoFiles}) · '
                           '文件 ${FileStorageService.formatBytes(_storage!.managedBytes + _storage!.lanDownloadBytes)} · '
                           '导出包 ${FileStorageService.formatBytes(_storage!.exportBytes)}',
-                          style: const TextStyle(fontSize: 12, color: SketchColors.muted),
+                          style: const TextStyle(fontSize: 12, color: SketchColors.muted, height: 1.4),
                         ),
                   trailing: IconButton(
                     tooltip: '刷新空间统计',
@@ -416,6 +484,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const Divider(height: 1),
                 ListTile(
+                  leading: const Icon(Icons.auto_fix_high_outlined, size: 20, color: SketchColors.photo),
+                  title: const Text('清理水印原图缓存', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('保留归档照片，释放拍后改标签重绘用的无水印原图', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  trailing: _clearingOriginals ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
+                  onTap: _clearingOriginals ? null : _clearPhotoOriginals,
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.cleaning_services_outlined, size: 20, color: SketchColors.notes),
                   title: const Text('清理临时导出包 (.zip / .json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   subtitle: const Text('不会影响已归档照片与文件管理数据', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
@@ -424,24 +500,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: const Icon(Icons.backup_outlined, size: 20, color: SketchColors.lan),
-                  title: const Text('导出全量数据备份 (.json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('包含项目、树状标签模板、便签与设备清单', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  leading: const Icon(Icons.archive_outlined, size: 20, color: SketchColors.lan),
+                  title: const Text('导出完整数据备份 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('包含全部照片、原图、托管文件、项目与标签模板', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
                   trailing: _exportingBackup ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
-                  onTap: _exportingBackup ? null : _exportBackup,
+                  onTap: _exportingBackup ? null : _exportCompleteZipBackup,
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: const Icon(Icons.restore_outlined, size: 20, color: SketchColors.photo),
-                  title: const Text('从备份文件恢复', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  leading: const Icon(Icons.unarchive_outlined, size: 20, color: SketchColors.photo),
+                  title: const Text('从完整备份恢复 (.zip)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('自动解压并重映射照片与文件实体路径', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
                   trailing: _importingBackup ? const NestedSquareLoader(size: 18, strokeWidth: 2.0) : null,
-                  onTap: _importingBackup ? null : _importBackup,
+                  onTap: _importingBackup ? null : _importCompleteZipBackup,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.backup_outlined, size: 20, color: SketchColors.muted),
+                  title: const Text('仅导出配置与记录 (.json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('不含照片与文件实体，适合轻量迁移模板与便签', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  onTap: _exportingBackup ? null : _exportJsonConfigBackup,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.restore_outlined, size: 20, color: SketchColors.muted),
+                  title: const Text('从配置备份恢复 (.json)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('仅恢复配置元数据（不含图片与文件实体）', style: TextStyle(fontSize: 11.5, color: SketchColors.muted)),
+                  onTap: _importingBackup ? null : _importJsonConfigBackup,
                 ),
               ],
             ),
             const SizedBox(height: 16),
 
-            // Section 4: About
             _sectionTitle('关于', SketchColors.files),
             _card(
               accent: SketchColors.files,

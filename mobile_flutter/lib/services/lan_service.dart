@@ -4,12 +4,30 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import 'native_bridge.dart';
+
+class LanAuthException implements Exception {
+  final String message;
+
+  const LanAuthException([this.message = '需要局域网配对码']);
+
+  @override
+  String toString() => message;
+}
 
 class LanEndpoint {
   final String host;
   final int port;
+  final String? pin;
 
-  const LanEndpoint({required this.host, required this.port});
+  const LanEndpoint({required this.host, required this.port, this.pin});
+}
+
+class LanPingResult {
+  final LanDevice? device;
+  final bool authRequired;
+
+  const LanPingResult({this.device, this.authRequired = false});
 }
 
 class _ProbeSender {
@@ -25,15 +43,26 @@ class LanService {
   static const int discoverPort = 8766;
   static const int beaconPort = 8767;
   static const String discoverMagic = 'FIELDKIT_DISCOVER';
+  static const String tokenHeader = 'X-FieldKit-Token';
+
+  static Map<String, String> _authHeaders(LanDevice device, [Map<String, String>? extra]) {
+    final headers = <String, String>{...?extra};
+    if (device.pin.trim().isNotEmpty) {
+      headers[tokenHeader] = device.pin.trim();
+    }
+    return headers;
+  }
 
   /// Parses raw user input such as `192.168.1.100`, `192.168.1.100:9000`,
-  /// `http://192.168.1.100:8765/`, or full-width Chinese punctuation variants.
+  /// `http://192.168.1.100:8765/?pin=4829`, or full-width Chinese punctuation variants.
   static LanEndpoint? parseEndpoint(String rawInput, {int defaultPort = defaultHttpPort}) {
     final cleaned = rawInput
         .trim()
         .replaceAll('：', ':')
         .replaceAll('。', '.')
-        .replaceAll('／', '/');
+        .replaceAll('／', '/')
+        .replaceAll('？', '?')
+        .replaceAll('＝', '=');
     if (cleaned.isEmpty) return null;
 
     final safeDefaultPort = (defaultPort > 0 && defaultPort <= 65535) ? defaultPort : defaultHttpPort;
@@ -42,7 +71,9 @@ class LanService {
 
     final host = uri.host.trim();
     final port = (uri.hasPort && uri.port > 0 && uri.port <= 65535) ? uri.port : safeDefaultPort;
-    return LanEndpoint(host: host, port: port);
+    final rawPin = uri.queryParameters['pin']?.trim();
+    final pin = (rawPin != null && rawPin.isNotEmpty) ? rawPin : null;
+    return LanEndpoint(host: host, port: port, pin: pin);
   }
 
   /// Normalizes a raw IPv4 string (including IPv4-mapped IPv6 like `::ffff:192.168.1.1`).
@@ -123,7 +154,6 @@ class LanService {
     final parts = norm.split('.').map(int.parse).toList();
     final targets = <String>{};
     if (parts[0] == 172 && parts[1] == 20 && parts[2] == 10) {
-      // iOS Personal Hotspot uses a /28 subnet (172.20.10.0 - 172.20.10.15)
       targets.add('172.20.10.15');
     }
     targets.add('${parts[0]}.${parts[1]}.${parts[2]}.255');
@@ -139,7 +169,6 @@ class LanService {
     final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
     final selfHost = parts[3];
 
-    // iOS Personal Hotspot (/28): only .1 .. .14 are valid hosts
     if (parts[0] == 172 && parts[1] == 20 && parts[2] == 10) {
       return [
         for (int h = 1; h <= 14; h++)
@@ -154,10 +183,7 @@ class LanService {
       result.add('$prefix.$h');
     }
 
-    // 1. Gateway (.1) first — hits Windows Mobile Hotspot (192.168.137.1) and router hosts immediately
     addHost(1);
-
-    // 2. Spiral outward around our own IP — DHCP peers are frequently assigned nearby addresses
     for (int delta = 1; delta <= 254; delta++) {
       addHost(selfHost - delta);
       addHost(selfHost + delta);
@@ -166,7 +192,6 @@ class LanService {
   }
 
   /// Parses a UDP discovery reply or proactive beacon datagram.
-  /// Prefers the actual UDP source IP over JSON `ip` to avoid unreachable virtual NIC IPs.
   static LanDevice? parseDiscoveryDatagram(List<int> data, InternetAddress senderAddress) {
     try {
       final decoded = jsonDecode(utf8.decode(data));
@@ -239,11 +264,7 @@ class LanService {
     }
   }
 
-  /// Discovers Windows LAN Hub terminals using 4 complementary strategies:
-  /// 1) Immediate HTTP verification of previously saved devices
-  /// 2) Multi-interface staggered UDP broadcast probes (:8766)
-  /// 3) Passive listening for proactive Windows UDP beacons (:8767)
-  /// 4) Parallel TCP/HTTP subnet scan fallback when UDP broadcast is blocked (iOS, hotspots, strict APs)
+  /// Discovers Windows LAN Hub terminals using 4 complementary strategies with Android MulticastLock.
   Future<List<LanDevice>> discoverDevices({
     Duration timeout = const Duration(seconds: 3),
     List<LanDevice> knownDevices = const [],
@@ -256,67 +277,80 @@ class LanService {
     void Function(String status)? onStatusChanged,
   }) async {
     final Map<String, LanDevice> found = {};
+    final knownPins = <String, String>{};
+    for (final k in knownDevices) {
+      if (k.pin.isNotEmpty) {
+        knownPins['${k.ip}:${k.port}'] = k.pin;
+      }
+    }
     int udpFoundCount = 0;
 
     void recordDevice(LanDevice dev, {required bool fromUdp}) {
       final key = '${dev.ip}:${dev.port}';
+      final merged = dev.pin.isEmpty && knownPins.containsKey(key)
+          ? dev.copyWith(pin: knownPins[key]!)
+          : dev;
       final isNew = !found.containsKey(key);
-      found[key] = dev;
+      found[key] = merged;
       if (fromUdp) {
         udpFoundCount++;
       }
       if (isNew) {
-        onDeviceFound?.call(dev);
+        onDeviceFound?.call(merged);
       }
     }
 
-    final localIps = await getLocalLanAddresses();
-    onStatusChanged?.call(
-      localIps.isEmpty ? '正在广播探测局域网终端...' : '正在通过 ${localIps.first} 探测局域网终端...',
-    );
-
+    await NativeBridge.acquireMulticastLock();
     final List<RawDatagramSocket> sockets = [];
     final List<StreamSubscription<RawSocketEvent>> subs = [];
     final List<_ProbeSender> probeSenders = [];
     final List<Future<void>> knownProbes = [];
 
-    void attachSocket(RawDatagramSocket sock) {
-      sockets.add(sock);
-      final sub = sock.listen(
-        (event) {
-          if (event != RawSocketEvent.read) return;
-          while (true) {
-            final dg = sock.receive();
-            if (dg == null) break;
-            final dev = parseDiscoveryDatagram(dg.data, dg.address);
-            if (dev != null) {
-              recordDevice(dev, fromUdp: true);
-            }
-          }
-        },
-        onError: (_) {},
-      );
-      subs.add(sub);
-    }
-
-    // Strategy 1: Quickly verify any known/saved devices in parallel
-    final seenKnown = <String>{};
-    for (final known in knownDevices) {
-      final ep = parseEndpoint(known.ip, defaultPort: known.port);
-      if (ep == null) continue;
-      final key = '${ep.host}:${ep.port}';
-      if (!seenKnown.add(key)) continue;
-      knownProbes.add(
-        pingDevice(ep.host, port: ep.port, timeout: const Duration(milliseconds: 1200)).then((dev) {
-          if (dev != null) {
-            recordDevice(dev, fromUdp: false);
-          }
-        }),
-      );
-    }
-
     try {
-      // Strategy 2: Bind UDP sockets on anyIPv4 + each local LAN interface
+      final localIps = await getLocalLanAddresses();
+      onStatusChanged?.call(
+        localIps.isEmpty ? '正在广播探测局域网终端...' : '正在通过 ${localIps.first} 探测局域网终端...',
+      );
+
+      void attachSocket(RawDatagramSocket sock) {
+        sockets.add(sock);
+        final sub = sock.listen(
+          (event) {
+            if (event != RawSocketEvent.read) return;
+            while (true) {
+              final dg = sock.receive();
+              if (dg == null) break;
+              final dev = parseDiscoveryDatagram(dg.data, dg.address);
+              if (dev != null) {
+                recordDevice(dev, fromUdp: true);
+              }
+            }
+          },
+          onError: (_) {},
+        );
+        subs.add(sub);
+      }
+
+      final seenKnown = <String>{};
+      for (final known in knownDevices) {
+        final ep = parseEndpoint(known.ip, defaultPort: known.port);
+        if (ep == null) continue;
+        final key = '${ep.host}:${ep.port}';
+        if (!seenKnown.add(key)) continue;
+        knownProbes.add(
+          pingDevice(
+            ep.host,
+            port: ep.port,
+            pin: known.pin,
+            timeout: const Duration(milliseconds: 1200),
+          ).then((dev) {
+            if (dev != null) {
+              recordDevice(dev, fromUdp: false);
+            }
+          }),
+        );
+      }
+
       try {
         final anySock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: true);
         anySock.broadcastEnabled = true;
@@ -354,7 +388,6 @@ class LanService {
         } catch (_) {}
       }
 
-      // Strategy 3: Passive listener for proactive Windows UDP beacons (:8767)
       if (beaconPortOverride > 0) {
         try {
           final beaconSock = await RawDatagramSocket.bind(
@@ -387,7 +420,6 @@ class LanService {
       await Future.delayed(initialWait);
       sendProbeBurst();
 
-      // Strategy 4: Fall back to fast parallel TCP + HTTP subnet probing if UDP produced no response
       Future<void>? subnetTask;
       if (enableSubnetScan && udpFoundCount == 0 && localIps.isNotEmpty) {
         onStatusChanged?.call('未收到 UDP 广播响应，正在深度扫描局域网网段...');
@@ -440,6 +472,7 @@ class LanService {
           sock.close();
         } catch (_) {}
       }
+      await NativeBridge.releaseMulticastLock();
     }
 
     return found.values.toList();
@@ -517,34 +550,40 @@ class LanService {
     }
   }
 
-  Future<LanDevice?> pingDevice(
+  Future<LanPingResult> pingDeviceDetailed(
     String ip, {
     int port = defaultHttpPort,
+    String pin = '',
     Duration timeout = const Duration(seconds: 3),
     http.Client? client,
   }) async {
     final ep = parseEndpoint(ip, defaultPort: port);
-    if (ep == null) return null;
+    if (ep == null) return const LanPingResult();
 
     final ownClient = client == null;
     final httpClient = client ?? http.Client();
+    final effectivePin = pin.trim().isNotEmpty ? pin.trim() : (ep.pin ?? '');
     try {
       final res = await httpClient
           .get(Uri.parse('http://${ep.host}:${ep.port}/api/info'))
           .timeout(timeout);
       if (res.statusCode == 200) {
         final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-        if (decoded is! Map) return null;
+        if (decoded is! Map) return const LanPingResult();
         final map = Map<String, dynamic>.from(decoded);
         final rawName = map['deviceName']?.toString().trim() ?? '';
         final rawVersion = map['version']?.toString().trim() ?? '';
-        if (rawName.isEmpty && rawVersion.isEmpty) return null;
+        if (rawName.isEmpty && rawVersion.isEmpty) return const LanPingResult();
+        final authReq = map['authRequired'] == true;
 
-        // Always keep the actually reachable host & port rather than letting a server virtual NIC IP overwrite it.
-        return LanDevice(
-          name: rawName.isNotEmpty ? rawName : 'Windows 终端',
-          ip: ep.host,
-          port: ep.port,
+        return LanPingResult(
+          device: LanDevice(
+            name: rawName.isNotEmpty ? rawName : 'Windows 终端',
+            ip: ep.host,
+            port: ep.port,
+            pin: effectivePin,
+          ),
+          authRequired: authReq,
         );
       }
     } catch (_) {
@@ -553,13 +592,36 @@ class LanService {
         httpClient.close();
       }
     }
-    return null;
+    return const LanPingResult();
+  }
+
+  Future<LanDevice?> pingDevice(
+    String ip, {
+    int port = defaultHttpPort,
+    String pin = '',
+    Duration timeout = const Duration(seconds: 3),
+    http.Client? client,
+  }) async {
+    final res = await pingDeviceDetailed(
+      ip,
+      port: port,
+      pin: pin,
+      timeout: timeout,
+      client: client,
+    );
+    return res.device;
   }
 
   Future<List<LanTransferItem>> fetchItems(LanDevice device) async {
     final res = await http
-        .get(Uri.parse('${device.baseUrl}/api/items'))
+        .get(
+          Uri.parse('${device.baseUrl}/api/items'),
+          headers: _authHeaders(device),
+        )
         .timeout(const Duration(seconds: 5));
+    if (res.statusCode == 401) {
+      throw const LanAuthException();
+    }
     if (res.statusCode != 200) {
       throw HttpException('读取记录失败 (${res.statusCode})');
     }
@@ -568,14 +630,26 @@ class LanService {
     return list.map((e) => LanTransferItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
   }
 
-  Future<LanTransferItem> sendText(LanDevice device, {required String sender, required String text}) async {
+  Future<LanTransferItem> sendText(
+    LanDevice device, {
+    required String sender,
+    String senderId = '',
+    required String text,
+  }) async {
     final res = await http
         .post(
           Uri.parse('${device.baseUrl}/api/text'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'sender': sender, 'text': text}),
+          headers: _authHeaders(device, {'Content-Type': 'application/json'}),
+          body: jsonEncode({
+            'sender': sender,
+            if (senderId.isNotEmpty) 'senderId': senderId,
+            'text': text,
+          }),
         )
         .timeout(const Duration(seconds: 5));
+    if (res.statusCode == 401) {
+      throw const LanAuthException();
+    }
     if (res.statusCode != 201 && res.statusCode != 200) {
       throw HttpException('发送失败 (${res.statusCode})');
     }
@@ -586,6 +660,7 @@ class LanService {
     LanDevice device, {
     required File file,
     required String sender,
+    String senderId = '',
     String project = '',
     String version = '',
     String? fileNameOverride,
@@ -611,6 +686,7 @@ class LanService {
     );
 
     final req = http.MultipartRequest('POST', Uri.parse('${device.baseUrl}/api/upload'))
+      ..headers.addAll(_authHeaders(device))
       ..fields['sender'] = sender
       ..fields['project'] = project
       ..fields['version'] = version
@@ -622,26 +698,42 @@ class LanService {
           filename: filename,
         ),
       );
-
-    final streamed = await req.send().timeout(const Duration(minutes: 10));
-    final body = await streamed.stream.bytesToString();
-    if (streamed.statusCode != 201 && streamed.statusCode != 200) {
-      throw HttpException('上传失败 (${streamed.statusCode})');
+    if (senderId.isNotEmpty) {
+      req.fields['senderId'] = senderId;
     }
-    return LanTransferItem.fromJson(jsonDecode(body) as Map<String, dynamic>);
+
+    final client = http.Client();
+    try {
+      final streamed = await client.send(req).timeout(const Duration(minutes: 10));
+      final body = await streamed.stream.bytesToString().timeout(const Duration(seconds: 30));
+      if (streamed.statusCode == 401) {
+        throw const LanAuthException();
+      }
+      if (streamed.statusCode != 201 && streamed.statusCode != 200) {
+        throw HttpException('上传失败 (${streamed.statusCode})');
+      }
+      return LanTransferItem.fromJson(jsonDecode(body) as Map<String, dynamic>);
+    } finally {
+      client.close();
+    }
   }
 
   Future<File> downloadFile(
     LanDevice device, {
     required String itemId,
     required File targetFile,
+    Duration chunkTimeout = const Duration(seconds: 30),
     void Function(int received, int total)? onProgress,
   }) async {
     final client = http.Client();
     IOSink? sink;
     try {
-      final req = http.Request('GET', Uri.parse(downloadUrl(device, itemId)));
-      final res = await client.send(req).timeout(const Duration(minutes: 10));
+      final req = http.Request('GET', Uri.parse(downloadUrl(device, itemId)))
+        ..headers.addAll(_authHeaders(device));
+      final res = await client.send(req).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401) {
+        throw const LanAuthException();
+      }
       if (res.statusCode != 200) {
         throw HttpException('下载失败 (${res.statusCode})');
       }
@@ -649,7 +741,7 @@ class LanService {
       int received = 0;
       await targetFile.parent.create(recursive: true);
       sink = targetFile.openWrite();
-      await for (final chunk in res.stream) {
+      await for (final chunk in res.stream.timeout(chunkTimeout)) {
         sink.add(chunk);
         received += chunk.length;
         onProgress?.call(received, total);
@@ -673,8 +765,14 @@ class LanService {
 
   Future<void> deleteItem(LanDevice device, String itemId) async {
     final res = await http
-        .delete(Uri.parse('${device.baseUrl}/api/items/$itemId'))
+        .delete(
+          Uri.parse('${device.baseUrl}/api/items/$itemId'),
+          headers: _authHeaders(device),
+        )
         .timeout(const Duration(seconds: 5));
+    if (res.statusCode == 401) {
+      throw const LanAuthException();
+    }
     if (res.statusCode != 200 && res.statusCode != 204 && res.statusCode != 404) {
       throw HttpException('删除失败 (${res.statusCode})');
     }
@@ -686,12 +784,14 @@ class LanService {
     required void Function() onUpdate,
     void Function()? onConnected,
     void Function()? onDisconnected,
+    void Function()? onAuthError,
   }) {
     final conn = LanSseConnection._(
       device: device,
       onUpdate: onUpdate,
       onConnected: onConnected,
       onDisconnected: onDisconnected,
+      onAuthError: onAuthError,
     );
     conn._start();
     return conn;
@@ -705,6 +805,7 @@ class LanSseConnection {
   final void Function() onUpdate;
   final void Function()? onConnected;
   final void Function()? onDisconnected;
+  final void Function()? onAuthError;
 
   http.Client? _client;
   StreamSubscription<String>? _sub;
@@ -715,6 +816,7 @@ class LanSseConnection {
     required this.onUpdate,
     this.onConnected,
     this.onDisconnected,
+    this.onAuthError,
   });
 
   Future<void> _start() async {
@@ -723,9 +825,17 @@ class LanSseConnection {
     try {
       final req = http.Request('GET', Uri.parse('${device.baseUrl}/api/events'))
         ..headers['Accept'] = 'text/event-stream';
+      if (device.pin.trim().isNotEmpty) {
+        req.headers[LanService.tokenHeader] = device.pin.trim();
+      }
       final res = await client.send(req).timeout(const Duration(seconds: 6));
       if (_closed) {
         client.close();
+        return;
+      }
+      if (res.statusCode == 401) {
+        close(notify: false);
+        onAuthError?.call();
         return;
       }
       if (res.statusCode != 200) {
@@ -768,4 +878,3 @@ class LanSseConnection {
     if (notify) onDisconnected?.call();
   }
 }
-

@@ -206,12 +206,19 @@ class _NotesScreenState extends State<NotesScreen> {
       final sent = await _lan.sendText(
         dev,
         sender: widget.appState.deviceName,
+        senderId: widget.appState.deviceId,
         text: content,
       );
       widget.appState.prependLanItem(sent);
-      _toast('已发送至 ${dev.name}');
+      if (mounted) _toast('已发送至 ${dev.name}');
+    } on LanAuthException {
+      if (!mounted) return;
+      _toast('需要配对码验证，请前往「局域网传输」输入 PIN');
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => LanScreen(appState: widget.appState)),
+      );
     } catch (_) {
-      _toast('发送失败：无法连接 ${dev.name}');
+      if (mounted) _toast('发送失败：无法连接 ${dev.name}');
     } finally {
       if (mounted) setState(() => _sendingNoteId = null);
     }

@@ -5,6 +5,8 @@ import 'package:path_provider/path_provider.dart';
 class StorageSummary {
   final int photoBytes;
   final int photoFiles;
+  final int originalPhotoBytes;
+  final int originalPhotoFiles;
   final int managedBytes;
   final int managedFiles;
   final int lanDownloadBytes;
@@ -15,6 +17,8 @@ class StorageSummary {
   const StorageSummary({
     required this.photoBytes,
     required this.photoFiles,
+    this.originalPhotoBytes = 0,
+    this.originalPhotoFiles = 0,
     required this.managedBytes,
     required this.managedFiles,
     required this.lanDownloadBytes,
@@ -23,10 +27,18 @@ class StorageSummary {
     required this.exportFiles,
   });
 
-  int get totalBytes => photoBytes + managedBytes + lanDownloadBytes + exportBytes;
+  int get totalBytes =>
+      photoBytes + originalPhotoBytes + managedBytes + lanDownloadBytes + exportBytes;
 }
 
 class FileStorageService {
+  static const String photosDirName = 'fieldkit_photos';
+  static const String photoOriginalsDirName = 'fieldkit_photos_orig';
+  static const String managedFilesDirName = 'fieldkit_files';
+  static const String lanDownloadsDirName = 'fieldkit_lan_downloads';
+
+  static const Set<String> _allowedImageExts = {'.jpg', '.jpeg', '.png', '.webp', '.heic'};
+
   static String formatBytes(int bytes) {
     const kb = 1024;
     const mb = kb * 1024;
@@ -42,6 +54,18 @@ class FileStorageService {
     return cleaned.isEmpty ? 'unnamed_file' : cleaned;
   }
 
+  static String resolveImageExtension(String sourcePath) {
+    final base = sourcePath.split(RegExp(r'[\\/]')).last;
+    final dot = base.lastIndexOf('.');
+    if (dot >= 0 && dot < base.length - 1) {
+      final ext = base.substring(dot).toLowerCase();
+      if (_allowedImageExts.contains(ext)) {
+        return ext;
+      }
+    }
+    return '.jpg';
+  }
+
   static Future<Directory> _ensureSubdir(String name) async {
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory('${docs.path}/$name');
@@ -51,9 +75,10 @@ class FileStorageService {
     return dir;
   }
 
-  static Future<Directory> ensurePhotosDir() => _ensureSubdir('fieldkit_photos');
-  static Future<Directory> ensureManagedFilesDir() => _ensureSubdir('fieldkit_files');
-  static Future<Directory> ensureLanDownloadsDir() => _ensureSubdir('fieldkit_lan_downloads');
+  static Future<Directory> ensurePhotosDir() => _ensureSubdir(photosDirName);
+  static Future<Directory> ensurePhotoOriginalsDir() => _ensureSubdir(photoOriginalsDirName);
+  static Future<Directory> ensureManagedFilesDir() => _ensureSubdir(managedFilesDirName);
+  static Future<Directory> ensureLanDownloadsDir() => _ensureSubdir(lanDownloadsDirName);
 
   /// Copies a user-picked file into persistent app storage so OS cache cleanup never breaks managed files.
   static Future<File> copyToManagedStorage(File source, String displayName) async {
@@ -64,11 +89,21 @@ class FileStorageService {
     return source.copy(dstPath);
   }
 
-  /// Copies an existing gallery photo into persistent photo archive storage.
-  static Future<File> copyToPhotosStorage(File source) async {
+  /// Copies an existing gallery photo into persistent photo archive storage while preserving image extension.
+  static Future<File> copyToPhotosStorage(File source, {String? preferredName}) async {
     final dir = await ensurePhotosDir();
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final dstPath = '${dir.path}/import_$stamp.jpg';
+    final ext = resolveImageExtension(preferredName ?? source.path);
+    final dstPath = '${dir.path}/import_$stamp$ext';
+    return source.copy(dstPath);
+  }
+
+  /// Copies a clean un-watermarked original photo into the originals directory.
+  static Future<File> copyToPhotoOriginalsStorage(File source, {String? preferredName}) async {
+    final dir = await ensurePhotoOriginalsDir();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final ext = resolveImageExtension(preferredName ?? source.path);
+    final dstPath = '${dir.path}/orig_$stamp$ext';
     return source.copy(dstPath);
   }
 
@@ -97,9 +132,10 @@ class FileStorageService {
 
   static Future<StorageSummary> computeSummary() async {
     final docs = await getApplicationDocumentsDirectory();
-    final (pBytes, pCount) = await _dirStats(Directory('${docs.path}/fieldkit_photos'));
-    final (mBytes, mCount) = await _dirStats(Directory('${docs.path}/fieldkit_files'));
-    final (lBytes, lCount) = await _dirStats(Directory('${docs.path}/fieldkit_lan_downloads'));
+    final (pBytes, pCount) = await _dirStats(Directory('${docs.path}/$photosDirName'));
+    final (oBytes, oCount) = await _dirStats(Directory('${docs.path}/$photoOriginalsDirName'));
+    final (mBytes, mCount) = await _dirStats(Directory('${docs.path}/$managedFilesDirName'));
+    final (lBytes, lCount) = await _dirStats(Directory('${docs.path}/$lanDownloadsDirName'));
 
     int eBytes = 0;
     int eCount = 0;
@@ -110,7 +146,8 @@ class FileStorageService {
           if (lower.endsWith('.zip') ||
               lower.endsWith('_标签模板.json') ||
               lower.contains('fieldkit_全量备份_') ||
-              lower.contains('小华实施_全量备份_')) {
+              lower.contains('小华实施_全量备份_') ||
+              lower.contains('小华实施_完整备份_')) {
             try {
               eBytes += await entity.length();
               eCount++;
@@ -123,6 +160,8 @@ class FileStorageService {
     return StorageSummary(
       photoBytes: pBytes,
       photoFiles: pCount,
+      originalPhotoBytes: oBytes,
+      originalPhotoFiles: oCount,
       managedBytes: mBytes,
       managedFiles: mCount,
       lanDownloadBytes: lBytes,
@@ -143,12 +182,30 @@ class FileStorageService {
         if (lower.endsWith('.zip') ||
             lower.endsWith('_标签模板.json') ||
             lower.contains('fieldkit_全量备份_') ||
-            lower.contains('小华实施_全量备份_')) {
+            lower.contains('小华实施_全量备份_') ||
+            lower.contains('小华实施_完整备份_')) {
           try {
             await entity.delete();
             deleted++;
           } catch (_) {}
         }
+      }
+    }
+    return deleted;
+  }
+
+  /// Deletes all un-watermarked original photo backups while keeping archived watermarked photos intact.
+  static Future<int> clearPhotoOriginals() async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docs.path}/$photoOriginalsDirName');
+    if (!await dir.exists()) return 0;
+    int deleted = 0;
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          await entity.delete();
+          deleted++;
+        } catch (_) {}
       }
     }
     return deleted;

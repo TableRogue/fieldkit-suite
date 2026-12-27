@@ -1,12 +1,32 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
+import '../services/state_persistence_service.dart';
 
 class AppState extends ChangeNotifier {
-  static const _storageKey = 'fieldkit_state_v2';
-  static const String appVersion = '0.1.4';
+  AppState({StatePersistenceService? persistence})
+      : _persistence = persistence ?? StatePersistenceService(),
+        deviceId = _generateDeviceId();
+
+  static const String appVersion = '0.2.0';
+  static const int maxSavedLanItemIds = 1000;
+  static const Duration _saveDebounceDuration = Duration(milliseconds: 150);
+
+  final StatePersistenceService _persistence;
+  Timer? _saveDebounceTimer;
+  Future<void>? _activeSaveFuture;
+  bool _pendingSave = false;
+  bool _disposed = false;
+
+  static String _generateDeviceId() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(6, (_) => rng.nextInt(256));
+    return 'm-${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+  }
 
   bool isLoaded = false;
   String? lastPersistenceError;
@@ -16,6 +36,7 @@ class AppState extends ChangeNotifier {
   List<String> toolOrder = ['photo', 'notes', 'lan', 'files'];
 
   // User-configurable settings
+  String deviceId;
   String deviceName = '小华手机端';
   int lanDefaultPort = 8765;
   int photoJpegQuality = 85;
@@ -53,12 +74,15 @@ class AppState extends ChangeNotifier {
   int tagTemplateCountForProject(String projectName) =>
       _projectTagData[projectName]?.tagTemplates.length ?? 1;
 
-  /// Returns names of removed projects that still have photos, files, or tag templates preserved.
+  /// Returns names of removed projects that still have photos, notes, files, or tag templates preserved.
   List<String> get archivedProjectNames {
     final activeSet = projects.toSet();
     final archived = <String>{};
     for (final p in photos) {
       if (p.project.isNotEmpty && !activeSet.contains(p.project)) archived.add(p.project);
+    }
+    for (final n in notes) {
+      if (n.project.isNotEmpty && !activeSet.contains(n.project)) archived.add(n.project);
     }
     for (final f in files) {
       if (f.project.isNotEmpty && !f.isGlobal && !activeSet.contains(f.project)) archived.add(f.project);
@@ -90,6 +114,14 @@ class AppState extends ChangeNotifier {
       lanDevices.isNotEmpty ? lanDevices[activeLanDeviceIndex.clamp(0, lanDevices.length - 1)] : null;
 
   bool isLanItemSaved(String itemId) => savedLanItemIds.contains(itemId);
+
+  void _recordSavedLanItemId(String id) {
+    savedLanItemIds.remove(id);
+    savedLanItemIds.add(id);
+    while (savedLanItemIds.length > maxSavedLanItemIds) {
+      savedLanItemIds.remove(savedLanItemIds.first);
+    }
+  }
 
   String _nowStamp() {
     final now = DateTime.now();
@@ -130,6 +162,7 @@ class AppState extends ChangeNotifier {
         'activeProject': activeProject,
         'projects': projects,
         'toolOrder': toolOrder,
+        'deviceId': deviceId,
         'deviceName': deviceName,
         'lanDefaultPort': lanDefaultPort,
         'photoJpegQuality': photoJpegQuality,
@@ -164,6 +197,9 @@ class AppState extends ChangeNotifier {
       if (list.length == 4) toolOrder = list;
     }
 
+    if (data['deviceId'] is String && (data['deviceId'] as String).trim().isNotEmpty) {
+      deviceId = (data['deviceId'] as String).trim();
+    }
     if (data['deviceName'] is String && (data['deviceName'] as String).trim().isNotEmpty) {
       deviceName = (data['deviceName'] as String).trim();
     }
@@ -255,12 +291,14 @@ class AppState extends ChangeNotifier {
     savedLanItemIds = (data['savedLanItemIds'] is List)
         ? (data['savedLanItemIds'] as List).map((e) => e.toString()).toSet()
         : <String>{};
+    while (savedLanItemIds.length > maxSavedLanItemIds) {
+      savedLanItemIds.remove(savedLanItemIds.first);
+    }
   }
 
   Future<void> load() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_storageKey);
+      final raw = await _persistence.readRawState();
       if (raw != null && raw.isNotEmpty) {
         final data = jsonDecode(raw) as Map<String, dynamic>;
         _applyPayloadMap(data);
@@ -271,21 +309,68 @@ class AppState extends ChangeNotifier {
       debugPrint('AppState.load error: $e');
     } finally {
       isLoaded = true;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
-  Future<void> save() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final payload = jsonEncode(_toPayloadMap());
-      await prefs.setString(_storageKey, payload);
-      lastPersistenceError = null;
-    } catch (e) {
-      lastPersistenceError = '保存本地数据失败：$e';
-      debugPrint('AppState.save error: $e');
-      notifyListeners();
+  void _scheduleSave() {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = Timer(_saveDebounceDuration, () {
+      _saveDebounceTimer = null;
+      unawaited(save());
+    });
+  }
+
+  /// Flushes any debounced save immediately (e.g. when the app goes to background).
+  Future<void> flushPendingSave() async {
+    if (_saveDebounceTimer != null) {
+      _saveDebounceTimer?.cancel();
+      _saveDebounceTimer = null;
+      await save();
+      return;
     }
+    if (_activeSaveFuture != null) {
+      await _activeSaveFuture;
+    }
+  }
+
+  /// Serialized immediate persistence write. Concurrent calls coalesce cleanly
+  /// so an older snapshot can never overwrite newer state.
+  Future<void> save() {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    _pendingSave = true;
+    _activeSaveFuture ??= _drainSaveQueue();
+    return _activeSaveFuture!;
+  }
+
+  Future<void> _drainSaveQueue() async {
+    try {
+      while (_pendingSave) {
+        _pendingSave = false;
+        try {
+          final payload = jsonEncode(_toPayloadMap());
+          await _persistence.writeRawState(payload);
+          if (lastPersistenceError != null) {
+            lastPersistenceError = null;
+            if (!_disposed) notifyListeners();
+          }
+        } catch (e) {
+          lastPersistenceError = '保存本地数据失败：$e';
+          debugPrint('AppState.save error: $e');
+          if (!_disposed) notifyListeners();
+        }
+      }
+    } finally {
+      _activeSaveFuture = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _saveDebounceTimer?.cancel();
+    super.dispose();
   }
 
   String exportFullBackupJson() => const JsonEncoder.withIndent('  ').convert({
@@ -309,7 +394,7 @@ class AppState extends ChangeNotifier {
     }
     _applyPayloadMap(stateMap);
     notifyListeners();
-    save();
+    unawaited(save());
   }
 
   // --- Settings Actions ---
@@ -336,7 +421,7 @@ class AppState extends ChangeNotifier {
       this.watermarkCustomText = watermarkCustomText.trim();
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   // --- Project Actions ---
@@ -346,7 +431,7 @@ class AppState extends ChangeNotifier {
     _tagDataFor(name);
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void addProject(String name) {
@@ -357,7 +442,7 @@ class AppState extends ChangeNotifier {
     _tagDataFor(clean);
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   bool renameProject(String oldName, String newName) {
@@ -391,7 +476,7 @@ class AppState extends ChangeNotifier {
     _tagDataFor(activeProject);
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -408,7 +493,7 @@ class AppState extends ChangeNotifier {
     _tagDataFor(activeProject);
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -423,16 +508,19 @@ class AppState extends ChangeNotifier {
     _tagDataFor(clean);
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
-  /// Permanently removes archived photos, files, and tag templates for a removed project.
+  /// Permanently removes archived photos (and originals), notes, files, and tag templates for a removed project.
   void purgeArchivedProjectData(String name, {bool notify = true}) {
     final toRemovePhotos = photos.where((p) => p.project == name).toList();
     for (final p in toRemovePhotos) {
       _deleteLocalFileIfExists(p.localPath);
+      _deleteLocalFileIfExists(p.originalPath);
     }
     photos.removeWhere((p) => p.project == name);
+
+    notes.removeWhere((n) => n.project == name);
 
     final toRemoveFiles = files.where((f) => f.project == name && !f.isGlobal).toList();
     for (final f in toRemoveFiles) {
@@ -447,7 +535,7 @@ class AppState extends ChangeNotifier {
 
     if (notify) {
       notifyListeners();
-      save();
+      _scheduleSave();
     }
   }
 
@@ -464,7 +552,7 @@ class AppState extends ChangeNotifier {
     final item = toolOrder.removeAt(oldIndex);
     toolOrder.insert(newIndex, item);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   // --- Camera Display Settings ---
@@ -472,19 +560,19 @@ class AppState extends ChangeNotifier {
     if (!const ['full', '4:3', '16:9', '1:1'].contains(ratio)) return;
     cameraAspectRatio = ratio;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void toggleGrid() {
     gridEnabled = !gridEnabled;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void toggleWatermark() {
     watermarkEnabled = !watermarkEnabled;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   // --- True Tree Tag & Template Actions ---
@@ -496,7 +584,6 @@ class AppState extends ChangeNotifier {
     final deselected = selectedTags[level] == value;
     selectedTags[level] = deselected ? '' : value;
 
-    // Cascade-update all subsequent tree-mode levels cleanly
     for (int i = level + 1; i < tpl.levelCount; i++) {
       if (!tpl.levelItems[i].shared) {
         if (deselected) {
@@ -511,7 +598,7 @@ class AppState extends ChangeNotifier {
     }
 
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   /// Directly selects an entire tree path (e.g. when tapping a node in the tree overview).
@@ -533,10 +620,10 @@ class AppState extends ChangeNotifier {
     }
 
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
-  bool addTagValue(int level, String value) {
+  bool _insertTagValueNoNotify(int level, String value) {
     final tpl = currentTags;
     final v = value.trim();
     if (tpl == null || v.isEmpty || level < 0 || level >= tpl.levelCount) return false;
@@ -559,26 +646,33 @@ class AppState extends ChangeNotifier {
 
     selectedTags[level] = v;
 
-    // Auto-sync downstream tree levels (clears stale children from previous sibling branch!)
     for (int i = level + 1; i < tpl.levelCount; i++) {
       if (!tpl.levelItems[i].shared) {
         final valid = tpl.getOptionsForLevel(i, selectedTags);
         selectedTags[i] = valid.isNotEmpty ? valid.first : '';
       }
     }
-
-    notifyListeners();
-    save();
     return true;
   }
 
-  /// Batch-adds multiple tag values (e.g., split by commas or newlines) at [level].
+  bool addTagValue(int level, String value) {
+    if (!_insertTagValueNoNotify(level, value)) return false;
+    notifyListeners();
+    _scheduleSave();
+    return true;
+  }
+
+  /// Batch-adds multiple tag values at [level], triggering a single notification and save.
   int addTagValuesBatch(int level, List<String> rawValues) {
     final cleanList = rawValues.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     if (cleanList.isEmpty) return 0;
     int added = 0;
     for (final v in cleanList) {
-      if (addTagValue(level, v)) added++;
+      if (_insertTagValueNoNotify(level, v)) added++;
+    }
+    if (added > 0) {
+      notifyListeners();
+      _scheduleSave();
     }
     return added;
   }
@@ -594,7 +688,7 @@ class AppState extends ChangeNotifier {
       selectedTags[level] = cleanNew;
     }
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -626,7 +720,7 @@ class AppState extends ChangeNotifier {
 
     _syncSelectedTagsWithCurrentTemplate();
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   bool addTemplateLevel(String levelName, {bool shared = false}) {
@@ -641,7 +735,7 @@ class AppState extends ChangeNotifier {
     );
     selectedTags.add('');
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -651,7 +745,7 @@ class AppState extends ChangeNotifier {
     if (tpl == null || clean.isEmpty || levelIndex < 0 || levelIndex >= tpl.levelCount) return false;
     tpl.levelItems[levelIndex].name = clean;
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -663,7 +757,6 @@ class AppState extends ChangeNotifier {
 
     final depth = tpl.treeDepthOf(levelIndex);
     if (makeShared) {
-      // Tree -> Shared: collect existing names at this tree depth & collapse this depth out of tree
       final existingNames = tpl.collectNamesAtTreeDepth(depth);
       for (final n in existingNames) {
         if (!item.sharedOptions.contains(n)) item.sharedOptions.add(n);
@@ -671,7 +764,6 @@ class AppState extends ChangeNotifier {
       tpl.collapseTreeDepth(depth);
       item.shared = true;
     } else {
-      // Shared -> Tree: attach sharedOptions under current (or first) parent at depth - 1
       final opts = List<String>.from(item.sharedOptions);
       item.shared = false;
       item.sharedOptions = [];
@@ -679,7 +771,6 @@ class AppState extends ChangeNotifier {
         final parentPath = tpl.resolveAncestorPath(levelIndex, selectedTags);
         List<TagNode>? targetList = parentPath != null ? tpl.findChildrenListForPath(parentPath) : null;
         if (targetList == null && tpl.tree.isNotEmpty) {
-          // Walk first branch down to depth - 1
           List<TagNode> cur = tpl.tree;
           for (int d = 0; d < depth - 1 && cur.isNotEmpty; d++) {
             cur = cur.first.children;
@@ -703,7 +794,7 @@ class AppState extends ChangeNotifier {
 
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   bool deleteTemplateLevel(int levelIndex) {
@@ -727,7 +818,7 @@ class AppState extends ChangeNotifier {
 
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -743,7 +834,7 @@ class AppState extends ChangeNotifier {
     activeTemplateKey = key;
     selectedTags = List<String>.filled(finalNames.length, '');
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   bool renameTagTemplate(String key, String newName) {
@@ -752,7 +843,7 @@ class AppState extends ChangeNotifier {
     if (tpl == null || clean.isEmpty || clean == tpl.name) return false;
     tpl.name = clean;
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -770,7 +861,7 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void switchTagTemplate(String key) {
@@ -779,7 +870,7 @@ class AppState extends ChangeNotifier {
     selectedTags = [];
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   String importTagTemplateJson(String rawJson) {
@@ -791,11 +882,11 @@ class AppState extends ChangeNotifier {
     selectedTags = [];
     _syncSelectedTagsWithCurrentTemplate(autoPickFirst: true);
     notifyListeners();
-    save();
+    _scheduleSave();
     return tpl.name;
   }
 
-  PhotoItem addPhoto({String? localPath, List<String>? tagsOverride}) {
+  PhotoItem addPhoto({String? localPath, String? originalPath, List<String>? tagsOverride}) {
     final now = DateTime.now();
     final dateCompact =
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
@@ -808,12 +899,40 @@ class AppState extends ChangeNotifier {
       timestamp: hhmm,
       dateCompact: dateCompact,
       localPath: localPath,
+      originalPath: originalPath,
       seqNo: seqNo,
     );
     photos.insert(0, item);
     notifyListeners();
-    save();
+    _scheduleSave();
     return item;
+  }
+
+  bool updatePhotoPaths(String photoId, {String? localPath, String? originalPath, bool clearOriginalPath = false}) {
+    final idx = photos.indexWhere((p) => p.id == photoId);
+    if (idx < 0) return false;
+    photos[idx] = photos[idx].copyWith(
+      localPath: localPath,
+      originalPath: originalPath,
+      clearOriginalPath: clearOriginalPath,
+    );
+    notifyListeners();
+    _scheduleSave();
+    return true;
+  }
+
+  void clearPhotoOriginalRefs() {
+    bool changed = false;
+    for (int i = 0; i < photos.length; i++) {
+      if (photos[i].originalPath != null) {
+        photos[i] = photos[i].copyWith(clearOriginalPath: true);
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+      _scheduleSave();
+    }
   }
 
   bool updatePhotoTags(String photoId, List<String> newTags) {
@@ -821,18 +940,18 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return false;
     photos[idx] = photos[idx].copyWith(tags: newTags);
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
   void deletePhoto(String id) {
     final idx = photos.indexWhere((p) => p.id == id);
     if (idx < 0) return;
-    final path = photos[idx].localPath;
-    photos.removeAt(idx);
-    _deleteLocalFileIfExists(path);
+    final removed = photos.removeAt(idx);
+    _deleteLocalFileIfExists(removed.localPath);
+    _deleteLocalFileIfExists(removed.originalPath);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void deletePhotos(Iterable<String> ids) {
@@ -843,9 +962,10 @@ class AppState extends ChangeNotifier {
     photos.removeWhere((p) => idSet.contains(p.id));
     for (final p in removed) {
       _deleteLocalFileIfExists(p.localPath);
+      _deleteLocalFileIfExists(p.originalPath);
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   // --- Notes Actions ---
@@ -865,7 +985,7 @@ class AppState extends ChangeNotifier {
     );
     notes.insert(0, item);
     notifyListeners();
-    save();
+    _scheduleSave();
     return item;
   }
 
@@ -886,7 +1006,7 @@ class AppState extends ChangeNotifier {
     if (project != null) n.project = project;
     n.updatedAt = _nowStamp();
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -895,7 +1015,7 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return;
     notes[idx].done = !notes[idx].done;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void toggleNotePin(String id) {
@@ -903,7 +1023,7 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return;
     notes[idx].pinned = !notes[idx].pinned;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   NoteItem? deleteNote(String id) {
@@ -911,7 +1031,7 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return null;
     final removed = notes.removeAt(idx);
     notifyListeners();
-    save();
+    _scheduleSave();
     return removed;
   }
 
@@ -920,14 +1040,15 @@ class AppState extends ChangeNotifier {
     final safeIdx = index.clamp(0, notes.length);
     notes.insert(safeIdx, note);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   // --- LAN Device Actions ---
   void addLanDevice(LanDevice device, {bool select = true}) {
     final existingIdx = lanDevices.indexWhere((d) => d.ip == device.ip && d.port == device.port);
     if (existingIdx >= 0) {
-      lanDevices[existingIdx] = device;
+      final preservedPin = device.pin.isNotEmpty ? device.pin : lanDevices[existingIdx].pin;
+      lanDevices[existingIdx] = device.copyWith(pin: preservedPin);
       if (select) activeLanDeviceIndex = existingIdx;
     } else {
       lanDevices.insert(0, device);
@@ -938,14 +1059,21 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
-    save();
+    _scheduleSave();
+  }
+
+  void updateLanDevicePin(int index, String pin) {
+    if (index < 0 || index >= lanDevices.length) return;
+    lanDevices[index] = lanDevices[index].copyWith(pin: pin.trim());
+    notifyListeners();
+    _scheduleSave();
   }
 
   void selectLanDevice(int index) {
     if (index < 0 || index >= lanDevices.length) return;
     activeLanDeviceIndex = index;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void deleteLanDevice(int index) {
@@ -959,7 +1087,7 @@ class AppState extends ChangeNotifier {
       activeLanDeviceIndex = lanDevices.length - 1;
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void setLanItems(List<LanTransferItem> items) {
@@ -1015,15 +1143,21 @@ class AppState extends ChangeNotifier {
     );
     files.insert(0, item);
     notifyListeners();
-    save();
+    _scheduleSave();
     return item;
   }
 
   ManagedFile? findManagedFileByName(String fileName, {String? project, bool? isGlobal}) {
     for (final f in files) {
       if (f.name != fileName) continue;
-      if (isGlobal == true && f.isGlobal) return f;
-      if (project != null && f.project == project) return f;
+      if (isGlobal == true) {
+        if (f.isGlobal) return f;
+        continue;
+      }
+      if (isGlobal == false && f.isGlobal) {
+        continue;
+      }
+      if (project == null || f.project == project) return f;
     }
     return null;
   }
@@ -1056,7 +1190,7 @@ class AppState extends ChangeNotifier {
     );
     f.currentVersion = cleanVer;
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -1080,7 +1214,7 @@ class AppState extends ChangeNotifier {
       f.isGlobal = isGlobal;
     }
     notifyListeners();
-    save();
+    _scheduleSave();
     return true;
   }
 
@@ -1092,7 +1226,7 @@ class AppState extends ChangeNotifier {
       if (v.ver == ver) {
         v.note = newNote.trim().isEmpty ? '更新版本' : newNote.trim();
         notifyListeners();
-        save();
+        _scheduleSave();
         return true;
       }
     }
@@ -1104,7 +1238,7 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return;
     files[idx].currentVersion = ver;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void toggleFileGlobal(String fileId) {
@@ -1112,7 +1246,7 @@ class AppState extends ChangeNotifier {
     if (idx < 0) return;
     files[idx].isGlobal = !files[idx].isGlobal;
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void deleteFileVersion(String fileId, String ver) {
@@ -1132,7 +1266,7 @@ class AppState extends ChangeNotifier {
       f.currentVersion = f.versions.first.ver;
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void deleteManagedFile(String fileId) {
@@ -1143,12 +1277,11 @@ class AppState extends ChangeNotifier {
       _deleteManagedLocalFile(v.localPath);
     }
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 
   void _deleteManagedLocalFile(String? path) {
     if (path == null || path.isEmpty) return;
-    // Only delete copies stored inside our managed app subdirectories so user files elsewhere are untouched
     if (path.contains('fieldkit_files') || path.contains('fieldkit_lan_downloads')) {
       _deleteLocalFileIfExists(path);
     }
@@ -1190,8 +1323,8 @@ class AppState extends ChangeNotifier {
       );
     }
     item.savedToFiles = true;
-    savedLanItemIds.add(item.id);
+    _recordSavedLanItemId(item.id);
     notifyListeners();
-    save();
+    _scheduleSave();
   }
 }

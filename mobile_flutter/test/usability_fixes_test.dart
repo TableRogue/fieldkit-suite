@@ -381,11 +381,12 @@ void main() {
     expect(find.text('打包并存入文件管理'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 5. FilesScreen detail screen shows LAN send, share, and delete confirmation
+    // 5. FilesScreen detail screen shows LAN send, separate Open/Share buttons, and delete confirmation
     final managed = st.addManagedFile(name: '拓扑图.pdf', project: st.activeProject, size: '240 KB');
     await tester.pumpWidget(MaterialApp(theme: buildSketchThemeData(), home: FileVersionDetailScreen(appState: st, fileId: managed.id)));
     expect(find.text('局域网发送 HEAD'), findsOneWidget);
-    expect(find.text('打开 / 分享'), findsOneWidget);
+    expect(find.text('打开'), findsOneWidget);
+    expect(find.text('分享'), findsOneWidget);
     await tester.tap(find.byTooltip('删除文件'));
     await tester.pumpAndSettle();
     expect(find.text('删除文件'), findsOneWidget);

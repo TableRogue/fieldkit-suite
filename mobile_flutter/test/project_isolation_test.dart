@@ -240,6 +240,9 @@ void main() {
     expect(stSingle.selectedTags, ['老机房', '路由器']);
     expect(stSingle.currentProjectPhotos.length, 1);
     expect(stSingle.currentProjectPhotos.first.project, '默认项目');
+    final migratedFile = File('${tempDir.path}/fieldkit_state.json');
+    expect(await migratedFile.exists(), isTrue);
+    await migratedFile.delete();
 
     // Multi-project legacy state migration
     final legacyMulti = {
@@ -277,6 +280,7 @@ void main() {
     });
 
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValue(0, '项目A区域');
     st.addPhoto();
     st.addPhoto();
@@ -368,7 +372,7 @@ void main() {
       nestedFolders: true,
     );
 
-    expect(zipFile.path.endsWith('/A_B_C_目录归档.zip'), isTrue);
+    expect(zipFile.path, matches(RegExp(r'/A_B_C_目录归档_\d{8}_\d{6}\.zip$')));
     expect(await zipFile.exists(), isTrue);
 
     final archive = ZipDecoder().decodeBytes(await zipFile.readAsBytes());

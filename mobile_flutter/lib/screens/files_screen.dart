@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,6 +8,7 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 import '../models/models.dart';
 import '../services/file_storage_service.dart';
 import '../services/lan_service.dart';
+import '../services/native_bridge.dart';
 import '../state/app_state.dart';
 import '../theme/sketch_theme.dart';
 import '../widgets/sketch_widgets.dart';
@@ -38,10 +40,14 @@ class _FilesScreenState extends State<FilesScreen> {
   bool _importingFiles = false;
   String? _importStatus;
   final TextEditingController _searchCtrl = TextEditingController();
+  final Map<String, bool> _fileExistsCache = {};
+  int _lastCheckedCount = -1;
 
   @override
   void initState() {
     super.initState();
+    widget.appState.addListener(_onAppStateChanged);
+    unawaited(_refreshFileExistenceCache());
     if (widget.autoImport) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _importNewFiles());
     }
@@ -49,8 +55,37 @@ class _FilesScreenState extends State<FilesScreen> {
 
   @override
   void dispose() {
+    widget.appState.removeListener(_onAppStateChanged);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onAppStateChanged() {
+    if (widget.appState.files.length != _lastCheckedCount) {
+      unawaited(_refreshFileExistenceCache());
+    }
+  }
+
+  Future<void> _refreshFileExistenceCache() async {
+    final files = List<ManagedFile>.from(widget.appState.files);
+    _lastCheckedCount = files.length;
+    final updates = <String, bool>{};
+    for (final f in files) {
+      final path = f.headVersion.localPath;
+      if (path != null && path.isNotEmpty) {
+        try {
+          updates[path] = await File(path).exists();
+        } catch (_) {
+          updates[path] = false;
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _fileExistsCache
+        ..clear()
+        ..addAll(updates);
+    });
   }
 
   void _toast(String msg) {
@@ -63,7 +98,7 @@ class _FilesScreenState extends State<FilesScreen> {
   Future<void> _importNewFiles() async {
     if (_importingFiles) return;
     final pickedList = await FilePicker.pickFiles();
-    if (pickedList.isEmpty) return;
+    if (pickedList.isEmpty || !mounted) return;
 
     final isGlobalTarget = _projectFilter == _filterGlobal;
     final targetProject = (isGlobalTarget || _projectFilter == _filterAll)
@@ -133,6 +168,7 @@ class _FilesScreenState extends State<FilesScreen> {
               size: sizeText,
               localPath: copied.path,
             );
+            _fileExistsCache[copied.path] = true;
             importedCount++;
             continue;
           }
@@ -146,10 +182,11 @@ class _FilesScreenState extends State<FilesScreen> {
           note: '从本机导入',
           localPath: copied.path,
         );
+        _fileExistsCache[copied.path] = true;
         importedCount++;
       }
 
-      if (importedCount > 0) {
+      if (importedCount > 0 && mounted) {
         _toast(importedCount == 1 ? '已导入文件至持久存储' : '已导入 $importedCount 个文件');
       }
     } finally {
@@ -241,7 +278,6 @@ class _FilesScreenState extends State<FilesScreen> {
                     ),
                   ),
 
-                // Live Search Bar
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: TextField(
@@ -264,7 +300,6 @@ class _FilesScreenState extends State<FilesScreen> {
                   ),
                 ),
 
-                // Project / Global / All Filter Pills
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -318,14 +353,20 @@ class _FilesScreenState extends State<FilesScreen> {
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
                           itemCount: list.length,
                           separatorBuilder: (_, __) => const SizedBox(height: 11),
-                          itemBuilder: (context, i) => _FileCard(
-                            file: list[i],
-                            onOpen: () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => FileVersionDetailScreen(appState: widget.appState, fileId: list[i].id),
-                              ),
-                            ),
-                          ),
+                          itemBuilder: (context, i) {
+                            final f = list[i];
+                            final headPath = f.headVersion.localPath;
+                            final hasPhysicalFile = headPath != null && (_fileExistsCache[headPath] ?? false);
+                            return _FileCard(
+                              file: f,
+                              hasPhysicalFile: hasPhysicalFile,
+                              onOpen: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => FileVersionDetailScreen(appState: widget.appState, fileId: f.id),
+                                ),
+                              ).then((_) => _refreshFileExistenceCache()),
+                            );
+                          },
                         ),
                 ),
               ],
@@ -372,14 +413,18 @@ class _FilesScreenState extends State<FilesScreen> {
 
 class _FileCard extends StatelessWidget {
   final ManagedFile file;
+  final bool hasPhysicalFile;
   final VoidCallback onOpen;
 
-  const _FileCard({required this.file, required this.onOpen});
+  const _FileCard({
+    required this.file,
+    required this.hasPhysicalFile,
+    required this.onOpen,
+  });
 
   @override
   Widget build(BuildContext context) {
     final head = file.headVersion;
-    final hasPhysicalFile = head.localPath != null && File(head.localPath!).existsSync();
     return SketchCard(
       accentStripeColor: SketchColors.files,
       padding: const EdgeInsets.all(14),
@@ -451,7 +496,6 @@ class _FileCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          // Mini Horizontal Git Version Rail
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -501,9 +545,39 @@ class FileVersionDetailScreen extends StatefulWidget {
 
 class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
   final LanService _lan = LanService();
+  final Map<String, bool> _versionExistsCache = {};
   bool _sendingLan = false;
   bool _committingVersion = false;
   double? _sendProgress;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshVersionExistence());
+  }
+
+  Future<void> _refreshVersionExistence() async {
+    final idx = widget.appState.files.indexWhere((f) => f.id == widget.fileId);
+    if (idx < 0) return;
+    final file = widget.appState.files[idx];
+    final updates = <String, bool>{};
+    for (final v in file.versions) {
+      final path = v.localPath;
+      if (path != null && path.isNotEmpty) {
+        try {
+          updates[path] = await File(path).exists();
+        } catch (_) {
+          updates[path] = false;
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _versionExistsCache
+        ..clear()
+        ..addAll(updates);
+    });
+  }
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -512,9 +586,21 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
       ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
   }
 
+  Future<void> _openVersion(ManagedFile file, FileVersion version) async {
+    final path = version.localPath;
+    if (path == null || !await File(path).exists()) {
+      _toast('该版本未绑定本地实体文件，无法打开');
+      return;
+    }
+    final opened = await NativeBridge.openFile(path);
+    if (!opened && mounted) {
+      await _shareVersion(file, version);
+    }
+  }
+
   Future<void> _shareVersion(ManagedFile file, FileVersion version) async {
     if (version.localPath == null || !await File(version.localPath!).exists()) {
-      _toast('该版本未绑定本地实体文件，无法打开或分享');
+      _toast('该版本未绑定本地实体文件，无法分享');
       return;
     }
     await SharePlus.instance.share(
@@ -533,6 +619,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     }
     final dev = widget.appState.activeLanDevice;
     if (dev == null) {
+      if (!mounted) return;
       _toast('请先在「局域网传输」中扫描或添加 Windows 终端');
       Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => LanScreen(appState: widget.appState, initialTab: 1)),
@@ -549,6 +636,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
         dev,
         file: File(version.localPath!),
         sender: widget.appState.deviceName,
+        senderId: widget.appState.deviceId,
         project: file.project,
         version: version.ver,
         fileNameOverride: file.name,
@@ -560,9 +648,15 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
         },
       );
       widget.appState.prependLanItem(sent);
-      _toast('已发送 ${file.name} (${version.ver}) 至 ${dev.name}');
+      if (mounted) _toast('已发送 ${file.name} (${version.ver}) 至 ${dev.name}');
+    } on LanAuthException {
+      if (!mounted) return;
+      _toast('需要配对码验证，请前往「局域网传输」输入 PIN');
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => LanScreen(appState: widget.appState)),
+      );
     } catch (_) {
-      _toast('发送失败：请检查与 ${dev.name} 的局域网连接');
+      if (mounted) _toast('发送失败：请检查与 ${dev.name} 的局域网连接');
     } finally {
       if (mounted) {
         setState(() {
@@ -661,7 +755,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     verCtrl.dispose();
     noteCtrl.dispose();
 
-    if (ok != true || verText.isEmpty) return;
+    if (ok != true || verText.isEmpty || !mounted) return;
 
     setState(() => _committingVersion = true);
     try {
@@ -673,6 +767,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
           final copied = await FileStorageService.copyToManagedStorage(src, pickedFile!.name);
           localPath = copied.path;
           sizeText = FileStorageService.formatBytes(await copied.length());
+          _versionExistsCache[localPath] = true;
         }
       }
 
@@ -683,11 +778,8 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
         size: sizeText,
         localPath: localPath,
       );
-      if (committed) {
-        _toast('已提交版本 $verText');
-      } else {
-        _toast('提交失败：版本号重复或无效');
-      }
+      if (!mounted) return;
+      _toast(committed ? '已提交版本 $verText' : '提交失败：版本号重复或无效');
     } finally {
       if (mounted) setState(() => _committingVersion = false);
     }
@@ -738,7 +830,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
     );
     final newName = nameCtrl.text.trim();
     nameCtrl.dispose();
-    if (ok == true && newName.isNotEmpty) {
+    if (ok == true && newName.isNotEmpty && mounted) {
       widget.appState.updateManagedFile(file.id, name: newName, project: selectedProject);
       _toast('已更新文件信息');
     }
@@ -764,7 +856,7 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
       ),
     );
     ctrl.dispose();
-    if (res != null) {
+    if (res != null && mounted) {
       widget.appState.updateFileVersionNote(file.id, version.ver, res);
       _toast('已更新备注');
     }
@@ -808,9 +900,10 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true && mounted) {
       widget.appState.deleteFileVersion(file.id, version.ver);
-      _toast('已删除版本 ${version.ver}');
+      await _refreshVersionExistence();
+      if (mounted) _toast('已删除版本 ${version.ver}');
     }
   }
 
@@ -828,7 +921,8 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
         }
         final file = widget.appState.files[idx];
         final head = file.headVersion;
-        final headExists = head.localPath != null && File(head.localPath!).existsSync();
+        final headPath = head.localPath;
+        final headExists = headPath != null && (_versionExistsCache[headPath] ?? false);
 
         return Scaffold(
           appBar: AppBar(
@@ -899,20 +993,25 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
                       label: const Text('局域网发送 HEAD'),
                     ),
                     OutlinedButton.icon(
+                      onPressed: headExists ? () => _openVersion(file, head) : null,
+                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                      label: const Text('打开'),
+                    ),
+                    OutlinedButton.icon(
                       onPressed: headExists ? () => _shareVersion(file, head) : null,
                       icon: const Icon(Icons.share_outlined, size: 17),
-                      label: const Text('打开 / 分享'),
+                      label: const Text('分享'),
                     ),
                   ],
                 ),
                 const SizedBox(height: 16),
-                // Vertical Git Commit Timeline
                 for (int i = 0; i < file.versions.length; i++)
                   Builder(
                     builder: (_) {
                       final ver = file.versions[i];
                       final isHead = ver.ver == file.currentVersion;
-                      final hasLocal = ver.localPath != null && File(ver.localPath!).existsSync();
+                      final path = ver.localPath;
+                      final hasLocal = path != null && (_versionExistsCache[path] ?? false);
                       return IntrinsicHeight(
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -997,8 +1096,13 @@ class _FileVersionDetailScreenState extends State<FileVersionDetailScreen> {
                                         ),
                                         if (hasLocal)
                                           TextButton(
+                                            onPressed: () => _openVersion(file, ver),
+                                            child: const Text('打开', style: TextStyle(fontSize: 12)),
+                                          ),
+                                        if (hasLocal)
+                                          TextButton(
                                             onPressed: () => _shareVersion(file, ver),
-                                            child: const Text('打开/分享', style: TextStyle(fontSize: 12)),
+                                            child: const Text('分享', style: TextStyle(fontSize: 12)),
                                           ),
                                         if (hasLocal)
                                           TextButton(
