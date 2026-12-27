@@ -18,9 +18,13 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: Run Go Unit & HTTP Integration Tests
+      - name: Run Go Static Check (go vet)
         working-directory: windows_lan_hub
-        run: go test -v ./...
+        run: go vet ./...
+
+      - name: Run Go Unit & Race Tests
+        working-directory: windows_lan_hub
+        run: go test -v -race ./...
 
       - name: Cross-Compile Windows Single-File EXE
         working-directory: windows_lan_hub
@@ -54,62 +58,22 @@ jobs:
           flutter-version: '3.50.3'
           channel: 'stable'
 
-      - name: Initialize Android Platform Scaffold & Preserve Manifest and Icons
-        working-directory: mobile_flutter
-        run: |
-          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
-          rm -rf /tmp/custom_android_res
-          if [ -d android/app/src/main/res ]; then
-            cp -r android/app/src/main/res /tmp/custom_android_res
-          fi
-          flutter create . --platforms=android --org com.fieldkit.toolbox --project-name fieldkit_toolbox
-          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          if [ -d /tmp/custom_android_res ]; then
-            cp -rf /tmp/custom_android_res/* android/app/src/main/res/
-          fi
-          rm -f test/widget_test.dart
-
-      - name: Configure Android Release Signing
+      - name: Configure Android Release Keystore
         working-directory: mobile_flutter
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing! Refusing to sign release APK with an ephemeral debug key."
             exit 1
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("android/app/build.gradle.kts")
-          text = p.read_text(encoding="utf-8")
-          signing_block = (
-              '    signingConfigs {\n'
-              '        create("release") {\n'
-              '            storeFile = file("release-keystore.jks")\n'
-              '            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""\n'
-              '            keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""\n'
-              '            keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""\n'
-              '        }\n'
-              '    }\n\n'
-              '    buildTypes {'
-          )
-          assert "buildTypes {" in text, "buildTypes { not found in build.gradle.kts"
-          assert 'signingConfigs.getByName("debug")' in text, 'signingConfigs.getByName("debug") not found in build.gradle.kts'
-          text = text.replace("    buildTypes {", signing_block, 1)
-          text = text.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")', 1)
-          assert 'create("release")' in text and 'getByName("release")' in text, "Failed to apply release signing config"
-          p.write_text(text, encoding="utf-8")
-          print("Patched android/app/build.gradle.kts with persistent release signing config.")
-          PY
 
-      - name: Fetch Dependencies & Run Flutter Tests
+      - name: Fetch Dependencies, Analyze & Run Flutter Tests
         working-directory: mobile_flutter
         run: |
           flutter pub get
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Build Android Release APK

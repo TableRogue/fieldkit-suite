@@ -15,6 +15,11 @@ mobile_flutter/.dart_tool/
 mobile_flutter/.flutter-plugins
 mobile_flutter/.flutter-plugins-dependencies
 mobile_flutter/build/
+mobile_flutter/android/local.properties
+mobile_flutter/android/.gradle/
+mobile_flutter/android/build/
+mobile_flutter/android/app/release-keystore.jks
+mobile_flutter/android/gradlew.bat.bak
 
 # Windows Go Hub build / runtime outputs
 windows_lan_hub/*.exe
