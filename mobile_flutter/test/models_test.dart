@@ -18,6 +18,7 @@ void main() {
 
   test('True tree tag isolation: sibling and same-name branches stay strictly separated', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.createTagTemplate(name: '设备照片归档', levelNames: ['区域', '子区域', '设备']);
 
     // Build branch: 卧室 -> 阳台 -> [烟灰缸, 黑包]
@@ -118,6 +119,7 @@ void main() {
 
   test('Tree level deletion promotes children and shared toggle preserves tags', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.createTagTemplate(name: '测试树', levelNames: ['区域', '子区域', '设备']);
     st.addTagValue(0, '卧室');
     st.addTagValue(1, '床铺');
@@ -182,6 +184,7 @@ void main() {
 
   test('AppState starts clean without sample data and supports project CRUD', () {
     final st = AppState();
+    addTearDown(st.dispose);
     expect(st.projects, ['默认项目']);
     expect(st.notes, isEmpty);
     expect(st.files, isEmpty);
@@ -199,6 +202,7 @@ void main() {
 
   test('AppState addLanDevice and deleteLanDevice preserve activeLanDeviceIndex accurately', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addLanDevice(const LanDevice(name: 'PC-A', ip: '192.168.1.10', port: 8765), select: true);
     expect(st.activeLanDevice?.name, 'PC-A');
 

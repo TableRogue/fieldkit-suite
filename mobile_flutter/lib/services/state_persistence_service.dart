@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class StatePersistenceService {
   static const String legacyStorageKey = 'fieldkit_state_v2';
   static const String stateFileName = 'fieldkit_state.json';
+  static int _tmpSeq = 0;
 
   Future<File?> _resolveStateFile() async {
     try {
@@ -57,8 +58,15 @@ class StatePersistenceService {
 
   Future<void> _writeFileAtomic(File target, String content) async {
     await target.parent.create(recursive: true);
-    final tmp = File('${target.path}.tmp');
-    await tmp.writeAsString(content, flush: true);
-    await tmp.rename(target.path);
+    final tmp = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}.${++_tmpSeq}.tmp');
+    try {
+      await tmp.writeAsString(content, flush: true);
+      await tmp.rename(target.path);
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 }

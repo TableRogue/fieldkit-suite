@@ -85,6 +85,7 @@ void main() {
 
   test('PhotoItem stabilizes seqNo across inserts/deletes and sanitizes unsafe tag characters', () async {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValue(0, 'A/B:1*区');
     final p1 = st.addPhoto();
     final p2 = st.addPhoto();
@@ -116,6 +117,7 @@ void main() {
 
   test('Tag renaming preserves subtree, batch add works, photo tags editable, and archived projects recoverable/purgeable', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValuesBatch(0, ['1楼', '2楼']);
     st.selectTag(0, '1楼');
     st.addTagValue(1, '弱电间');
@@ -151,8 +153,9 @@ void main() {
     expect(st.photosForProject('临时项目'), isEmpty);
   });
 
-  test('Notes editing, project filtering, delete & undo restore, and settings backup/restore round-trip', () {
+  test('Notes editing, project filtering, delete & undo restore, and settings backup/restore round-trip', () async {
     final st = AppState();
+    addTearDown(st.dispose);
     final n = st.addNote(title: '初始标题', body: '10.0.0.1', isTodo: true);
     expect(n.project, '默认项目');
 
@@ -177,6 +180,7 @@ void main() {
     final backupJson = st.exportFullBackupJson();
 
     final restored = AppState();
+    addTearDown(restored.dispose);
     restored.importFullBackupJson(backupJson);
     expect(restored.deviceName, '工勘手机-07');
     expect(restored.lanDefaultPort, 9000);
@@ -184,10 +188,12 @@ void main() {
     expect(restored.watermarkShowTime, isFalse);
     expect(restored.watermarkCustomText, '项目二部');
     expect(restored.notes.length, 1);
+    await restored.flushPendingSave();
   });
 
   test('File management copies to persistent storage, prevents duplicate versions, and supports LAN upload/download/SSE/delete', () async {
     final st = AppState();
+    addTearDown(st.dispose);
 
     // Persistent copy & version duplicate guard
     final src = File('${tempDir.path}/temp_picked.txt');
@@ -331,6 +337,7 @@ void main() {
     });
 
     final st = AppState();
+    addTearDown(st.dispose);
     st.addProject('2026年华东超大型数据中心二期机房弱电智能化综合布线改造工程总包项目');
     st.addNote(title: '机房账号', body: 'admin / FieldKit#2026', isTodo: true);
     st.addPhoto(tagsOverride: ['一楼', '核心机房']);

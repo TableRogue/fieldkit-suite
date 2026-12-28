@@ -26,7 +26,7 @@ android {
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionName = "0.1.4a"
     }
 
     val releaseKeystoreFile = file("release-keystore.jks")

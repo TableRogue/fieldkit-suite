@@ -12,7 +12,7 @@ class AppState extends ChangeNotifier {
       : _persistence = persistence ?? StatePersistenceService(),
         deviceId = _generateDeviceId();
 
-  static const String appVersion = '0.2.0';
+  static const String appVersion = '0.1.4a';
   static const int maxSavedLanItemIds = 1000;
   static const Duration _saveDebounceDuration = Duration(milliseconds: 150);
 

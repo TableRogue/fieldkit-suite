@@ -2,7 +2,7 @@
 
 面向现场工程实施人员的**离线优先**工具箱套件，采用**暖米素描本（彩铅手绘风）**视觉体系、公司 HS 徽标图标与统一**双框交错**加载动效，涵盖 Android 移动端与 Windows 电脑端局域网协同。
 
-> 当前版本：`v0.2.0`（Android `0.2.0+20` / Windows LAN Hub `0.2.0`）
+> 当前版本：`v0.1.4a`（Android `0.1.4a` / `versionCode 15` · Windows LAN Hub `0.1.4a`）
 
 ---
 
@@ -53,7 +53,7 @@
 
 1. **Windows LAN Hub**：`go vet ./...` → `go test -v -race ./...` → 交叉编译单文件 `FieldKit-LAN-Hub-windows-amd64.exe`。
 2. **Android App**：`flutter pub get` → `flutter analyze --no-fatal-infos` → `flutter test` → 原生环境变量签名构建 `FieldKit-Android-release.apk` → `apksigner` 校验正式签名 `CN=FieldKit Suite`（保留固定包名 `com.fieldkit.toolbox.fieldkit_toolbox` 可直接覆盖升级）。
-3. 推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）时自动发布 GitHub Release。
+3. 推送 `v*` 标签（如 `git tag v0.1.4a && git push origin v0.1.4a`）时自动发布 GitHub Release。
 
 ---
 

@@ -41,6 +41,7 @@ void main() {
 
   test('Per-project tag data isolation covers templates, trees, selection, import, and empty state', () {
     final st = AppState();
+    addTearDown(st.dispose);
     expect(st.activeProject, '默认项目');
 
     // Configure Project A (默认项目)
@@ -105,6 +106,7 @@ void main() {
 
   test('Per-project photo archive isolation and collision-safe photo IDs', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValue(0, 'A区');
     st.addPhoto();
     st.addPhoto();
@@ -128,6 +130,7 @@ void main() {
 
   test('Renaming and deleting projects preserve and isolate tags and photos', () {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValue(0, '默认A区');
     st.addPhoto();
 
@@ -158,6 +161,7 @@ void main() {
 
   test('Persistence round-trip preserves per-project tags (including empty templates) and photos', () async {
     final st = AppState();
+    addTearDown(st.dispose);
     st.addTagValue(0, '一号区');
     st.addPhoto();
 
@@ -177,6 +181,7 @@ void main() {
     await st.save();
 
     final reloaded = AppState();
+    addTearDown(reloaded.dispose);
     await reloaded.load();
 
     expect(reloaded.activeProject, '项目C');
@@ -235,6 +240,7 @@ void main() {
 
     SharedPreferences.setMockInitialValues({'fieldkit_state_v2': jsonEncode(legacySingle)});
     final stSingle = AppState();
+    addTearDown(stSingle.dispose);
     await stSingle.load();
     expect(stSingle.currentTags!.name, '旧模板');
     expect(stSingle.selectedTags, ['老机房', '路由器']);
@@ -252,6 +258,7 @@ void main() {
     };
     SharedPreferences.setMockInitialValues({'fieldkit_state_v2': jsonEncode(legacyMulti)});
     final stMulti = AppState();
+    addTearDown(stMulti.dispose);
     await stMulti.load();
 
     expect(stMulti.activeProject, '二期项目');

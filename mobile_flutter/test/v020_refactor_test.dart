@@ -145,6 +145,7 @@ void main() {
     await docFile.writeAsString('PDF-CONTENT');
 
     final st = AppState();
+    addTearDown(st.dispose);
     st.addPhoto(localPath: photoFile.path, originalPath: origFile.path);
     st.addManagedFile(name: 'plan_v1.pdf', project: '默认项目', localPath: docFile.path);
 
@@ -169,6 +170,7 @@ void main() {
     currentDocsPath = restoreDocs.path;
     final rewrittenJson = await svc.importCompleteBackupZip(backupZip);
     final restoredState = AppState();
+    addTearDown(restoredState.dispose);
     restoredState.importFullBackupJson(rewrittenJson);
     await restoredState.flushPendingSave();
 
@@ -231,9 +233,8 @@ void main() {
     await svc.writeRawState('{"projects":["A"]}');
 
     final stateFile = File('${tempDir.path}/${StatePersistenceService.stateFileName}');
-    final tmpFile = File('${stateFile.path}.tmp');
     expect(await stateFile.exists(), isTrue);
-    expect(await tmpFile.exists(), isFalse);
+    expect(tempDir.listSync().where((e) => e.path.endsWith('.tmp')), isEmpty);
     expect(await svc.readRawState(), '{"projects":["A"]}');
 
     // Clear JSON file and verify one-time migration from legacy SharedPreferences
