@@ -304,7 +304,7 @@ class HomeScreen extends StatelessWidget {
           children: [
             // Brand + Overflow-Safe Active Project Header (Theme A Warm Sketchbook)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 14, 10),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
               child: Row(
                 children: [
                   const CompanyLogoBadge(size: 40),
@@ -410,15 +410,21 @@ class HomeScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  SketchCard(
-                    radius: 12,
-                    borderColor: SketchColors.stroke,
-                    color: SketchColors.surface,
-                    onTap: () => _showManageProjectsSheet(context),
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Icon(Icons.folder_special_outlined, size: 19, color: SketchColors.ink),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: '管理项目',
+                    child: SketchCard(
+                      radius: 12,
+                      borderColor: SketchColors.stroke,
+                      color: SketchColors.surface,
+                      onTap: () => _showManageProjectsSheet(context),
+                      child: const SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Center(
+                          child: Icon(Icons.folder_open_outlined, size: 22, color: SketchColors.ink),
+                        ),
+                      ),
                     ),
                   ),
                 ],

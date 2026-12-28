@@ -119,7 +119,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          flutter build apk --release
+          BUILD_NAME=$(sed -n "s/.*appVersion = '\([^']*\)'.*/\1/p" lib/state/app_state.dart)
+          flutter build apk --release ${BUILD_NAME:+--build-name="$BUILD_NAME"}
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/FieldKit-Android-release.apk
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
           CERT_OUT=$("$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/FieldKit-Android-release.apk)

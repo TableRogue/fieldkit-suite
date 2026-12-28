@@ -6,7 +6,7 @@ import '../models/models.dart';
 
 class AppState extends ChangeNotifier {
   static const _storageKey = 'fieldkit_state_v2';
-  static const String appVersion = '0.1.4';
+  static const String appVersion = '0.1.4.1';
 
   bool isLoaded = false;
   String? lastPersistenceError;

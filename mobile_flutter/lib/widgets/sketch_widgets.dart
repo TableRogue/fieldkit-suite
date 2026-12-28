@@ -332,16 +332,21 @@ class CompanyLogoBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(size * 0.3);
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         color: SketchColors.paper,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: SketchColors.stroke, width: 1.4),
+        borderRadius: radius,
         boxShadow: const [
-          BoxShadow(color: SketchColors.shadow, offset: Offset(2, 2), blurRadius: 0),
+          BoxShadow(color: SketchColors.shadow, offset: Offset(3, 3), blurRadius: 0),
         ],
+      ),
+      // Paint the stroke on top of the image; otherwise the full-bleed logo covers the border.
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: SketchColors.stroke, width: 1.5),
       ),
       clipBehavior: Clip.antiAlias,
       child: Image.asset(

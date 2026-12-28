@@ -29,7 +29,7 @@ import (
 var webFS embed.FS
 
 const (
-	appVersion    = "0.1.4"
+	appVersion    = "0.1.4.1"
 	discoverPort  = 8766
 	beaconPort    = 8767
 	discoverMagic = "FIELDKIT_DISCOVER"
