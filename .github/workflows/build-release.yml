@@ -162,8 +162,17 @@ jobs:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber --repo "$REPO"
           else
-            gh release create "$TAG" release-assets/* \
-              --repo "$REPO" \
-              --title "小华实施 $TAG" \
-              --generate-notes
+            VER="${TAG#v}"
+            if echo "$VER" | grep -qE '[^0-9.]'; then
+              gh release create "$TAG" release-assets/* \
+                --repo "$REPO" \
+                --prerelease \
+                --title "小华实施 $TAG（未来愿景预览版）" \
+                --generate-notes
+            else
+              gh release create "$TAG" release-assets/* \
+                --repo "$REPO" \
+                --title "小华实施 $TAG" \
+                --generate-notes
+            fi
           fi

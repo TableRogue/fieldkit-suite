@@ -1,7 +1,7 @@
 name: fieldkit_toolbox
 description: 小华实施 · 现场工程工具箱 (Android)
 publish_to: 'none'
-version: 0.1.4+14
+version: 0.1.4-b+15
 
 environment:
   sdk: '>=3.12.0 <4.0.0'

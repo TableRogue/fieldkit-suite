@@ -8,7 +8,7 @@ import '../widgets/sketch_widgets.dart';
 
 class AppState extends ChangeNotifier {
   static const _storageKey = 'fieldkit_state_v2';
-  static const String appVersion = '2.0.0-vision';
+  static const String appVersion = '0.1.4b';
   static const List<String> allToolIds = [
     'photo',
     'blueprint',
